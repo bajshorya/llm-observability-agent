@@ -949,6 +949,7 @@ enough for a load balancer and for spotting a stalled sender.
 | `LLM_PROVIDER` + key | `gemini` is the measured default; the stub runs everything offline |
 | `SLACK_WEBHOOK_URL` or `ALERT_WEBHOOK_URL` | otherwise alerts print to stdout |
 | `TARGET_REPO_PATH` | a checkout of the monitored service, kept current (`git pull` on a timer) |
+| `GITHUB_REPO` + `GITHUB_TOKEN` | instead of a checkout: correlate against `owner/name` through the GitHub API (read-only token; a correlation costs up to 26 requests, so a token matters: 60/hour without, 5,000 with). `--repo` still forces local git |
 | `LOG_RETENTION_DAYS`, `ROLLUP_RETENTION_DAYS` | 14 and 90 by default; 0 keeps forever |
 
 Every variable is documented in `.env.example`, and an empty value means "use
