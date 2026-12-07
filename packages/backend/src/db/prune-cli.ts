@@ -8,6 +8,7 @@
  * what the policy would delete before trusting it.
  */
 
+import "../close-pipe";
 import { parseArgs } from "node:util";
 import { env } from "../env";
 import { pruneOldData } from "./retention";

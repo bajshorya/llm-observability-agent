@@ -51,6 +51,7 @@
  * exhaustion or a missing target repository rather than silently doing nothing.
  */
 
+import "../close-pipe";
 import { parseArgs } from "node:util";
 import { env, llmProviderNames, type LlmProviderName } from "../env";
 import { createProvider } from "../llm";

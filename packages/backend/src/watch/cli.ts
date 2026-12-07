@@ -45,6 +45,7 @@
  * exits immediately.
  */
 
+import "../close-pipe";
 import { parseArgs } from "node:util";
 import { and, eq, gte, sql } from "drizzle-orm";
 import { sendPendingAlerts } from "../alerting/notify";

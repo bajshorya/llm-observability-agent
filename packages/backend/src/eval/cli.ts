@@ -40,6 +40,7 @@
  * would be lying by omission.
  */
 
+import "../close-pipe";
 import { parseArgs } from "node:util";
 import { renderContextForIncident } from "../correlation/correlate";
 import { resolveCandidateSha } from "../correlation/grounding";

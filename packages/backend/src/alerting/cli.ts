@@ -8,6 +8,7 @@
  * Never calls a model. See `notify.ts`.
  */
 
+import "../close-pipe";
 import { parseArgs } from "node:util";
 import { env } from "../env";
 import { configuredTargets, sendPendingAlerts } from "./notify";

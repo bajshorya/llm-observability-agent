@@ -1092,7 +1092,8 @@ allowed to be are correct and fast.
 
 **Partial success.** One malformed entry in a batch of 500 does not cost you the
 other 499. The response reports `accepted`, `rejected`, and the per-index reason
-for each rejection, with HTTP 207 when a batch is partially accepted.
+for each rejection, with HTTP 207 when a batch is partially accepted and 400 when
+nothing in it was (so a wholly bad batch is never reported as a success).
 
 **Error signatures are normalised at ingest.** Variable detail (ids, timestamps,
 durations, quoted values) is stripped so that recurring failures collapse onto a

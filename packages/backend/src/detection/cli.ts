@@ -33,6 +33,7 @@
  * actually needs at 3am.
  */
 
+import "../close-pipe";
 import { parseArgs } from "node:util";
 import type { AnomalyTrigger } from "@obs/shared";
 import { classifyAnomalies } from "../classification/classify";
