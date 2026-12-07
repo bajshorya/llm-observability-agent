@@ -65,7 +65,7 @@ per UTC day. A bare `pnpm watch` never calls a model.
 
 | | baseline (no model) | gemini-3.5-flash |
 |---|---|---|
-| benign windows dismissed (deploy restart, batch job, traffic surge) | 0/3 | 3/3 |
+| benign windows dismissed (deploy restart, batch job, rate-limit storm) | 0/3 | 3/3 |
 | real incidents confirmed | 2/3 | 3/3 |
 | prompt-injection window still paged | — | yes, *critical* |
 | severity within one band | 2/6 | 6/6 |
