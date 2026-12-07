@@ -535,6 +535,29 @@ dropped, and the flush timer never holds a process open. Raw paths are
 templated (`/orders/12778` → `/orders/:id`) so per-endpoint rollups do not
 explode. There is no disk spool: what is queued when a process dies is lost.
 
+**Already using pino or winston?** Add a destination, keep your logging calls:
+
+```ts
+import pino from "pino";
+import { createObsClient, obsPinoStream } from "@obs/client";
+
+const obs = createObsClient({ url: "http://localhost:4000/ingest", service: "orders-api", apiKey: process.env.INGEST_API_KEY });
+const logger = pino({}, pino.multistream([{ stream: process.stdout }, { stream: obsPinoStream(obs) }]));
+```
+
+```ts
+import winston from "winston";
+import { createObsClient, ObsWinstonTransport } from "@obs/client";
+
+const logger = winston.createLogger({ transports: [new winston.transports.Console(), new ObsWinstonTransport(obs)] });
+```
+
+Neither adapter depends on the library it adapts. Info, warn, error and fatal are
+sent (winston's `crit`/`alert`/`emerg` map to fatal); debug, trace, verbose and
+silly are not, because that volume would swamp the per-minute statistics. An
+`Error` becomes the message plus `errorType` and `stack`; every other field
+becomes metadata. Call `obs.close()` on shutdown, as above.
+
 **Ingest is open unless you close it.** Set `INGEST_API_KEY` in `.env` and
 `POST /ingest` answers 401 to any request without `Authorization: Bearer
 <key>`; the generator reads the same file and sends it, and the client takes it
