@@ -55,3 +55,19 @@ jobs:
           grep -q "1 real incident(s) -> 1 correlated" demo.log
           grep -q "1 attributed incident(s) -> 1 diagnosed" demo.log
           grep -q "0 applied" demo.log
+
+  # The image is what `docker compose up` runs. Building it in CI is the only
+  # thing that notices a native-module or base-image regression before a user does.
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image
+        run: docker build -t obs-agent .
+      - name: Backend answers /health and accepts OTLP logs
+        run: |
+          docker run -d --name obs -p 4000:4000 -e HOST=0.0.0.0 obs-agent
+          for i in $(seq 1 30); do curl -sf localhost:4000/health && break; sleep 1; done
+          curl -sf -X POST localhost:4000/v1/logs -H 'content-type: application/json' \
+            -d "{\"resourceLogs\":[{\"resource\":{\"attributes\":[{\"key\":\"service.name\",\"value\":{\"stringValue\":\"ci\"}}]},\"scopeLogs\":[{\"logRecords\":[{\"timeUnixNano\":\"$(date +%s)000000000\",\"body\":{\"stringValue\":\"hello\"}}]}]}]}" | grep -q '{}'

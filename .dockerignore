@@ -1,0 +1,12 @@
+**/node_modules
+**/.next
+.git
+.env
+.env.*
+data
+fixtures
+interview-prep
+.tmp
+*.md
+!README.md
+*.log

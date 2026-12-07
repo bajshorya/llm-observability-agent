@@ -1,0 +1,59 @@
+# docker compose up
+#   backend    http://127.0.0.1:4000   ingest (POST /ingest, POST /v1/logs)
+#   dashboard  http://127.0.0.1:3000   read-only UI
+#   watch      detection + alerting, no model calls unless WATCH_ARGS says so
+#
+# Published on the host's loopback only; put HTTPS and rate limiting in front
+# of anything you expose. Inside the containers they bind 0.0.0.0, which is why
+# INGEST_API_KEY and DASHBOARD_PASSWORD matter: set them in .env. The same .env
+# carries LLM keys. WATCH_ARGS example: WATCH_ARGS="--llm --budget 15"
+# `environment` beats `env_file`, so a DATABASE_URL in your .env cannot point the
+# containers somewhere other than the volume.
+x-env: &env
+  DATABASE_URL: file:/data/obs.db
+
+x-common: &common
+  build: .
+  image: obs-agent
+  restart: unless-stopped
+  env_file:
+    - path: .env
+      required: false
+  volumes:
+    - obs-data:/data
+
+services:
+  backend:
+    <<: *common
+    environment:
+      <<: *env
+      HOST: 0.0.0.0
+    ports:
+      - "127.0.0.1:4000:4000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 5s
+      retries: 20
+
+  watch:
+    <<: *common
+    environment: *env
+    command: sh -c "exec pnpm --filter @obs/backend watch $${WATCH_ARGS:-}"
+    depends_on:
+      backend: {condition: service_healthy}
+
+  dashboard:
+    <<: *common
+    command: ["pnpm", "dashboard:start"]
+    environment:
+      <<: *env
+      HOST: 0.0.0.0
+      DASHBOARD_PORT: "3000"
+    ports:
+      - "127.0.0.1:3000:3000"
+    # The dashboard opens the database read-only, so it must exist first.
+    depends_on:
+      backend: {condition: service_healthy}
+
+volumes:
+  obs-data:
