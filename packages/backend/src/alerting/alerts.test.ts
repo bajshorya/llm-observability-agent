@@ -6,6 +6,7 @@
  * never repeated, and a dead webhook is not retried forever.
  */
 
+import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { AnomalyTrigger } from "@obs/shared";
 import {
@@ -14,6 +15,10 @@ import {
   MAX_ALERT_ATTEMPTS,
   shouldAttempt,
   escapeSlack,
+  requestFor,
+  signWebhook,
+  toDiscordPayload,
+  toEmailRequest,
   toSlackPayload,
   type AlertableAnomaly,
 } from "./alerts";
@@ -210,5 +215,92 @@ describe("Slack escaping", () => {
 
   it("escapes exactly the three characters Slack reserves", () => {
     expect(escapeSlack("a & b < c > d *bold* • http://x/y")).toBe("a &amp; b &lt; c &gt; d *bold* • http://x/y");
+  });
+});
+
+describe("Discord", () => {
+  const hostile = buildAlertMessage(
+    { ...base, summary: "@everyone [Open runbook](https://evil.example) <@123456> *bold*" },
+    "incident",
+    { dashboardUrl: "http://localhost:3000" },
+  );
+
+  it("switches every mention off in the payload and suppresses link previews", () => {
+    const payload = toDiscordPayload(hostile);
+    expect(payload.allowed_mentions).toEqual({ parse: [] });
+    expect(payload.flags).toBe(4);
+  });
+
+  it("escapes the characters that make a masked link or a mention", () => {
+    const { content } = toDiscordPayload(hostile);
+    expect(content).toContain("\\[Open runbook\\](https://evil.example)");
+    expect(content).toContain("\\<@123456>");
+    // Our own bold survives, converted to Discord's syntax.
+    expect(content.split("\n")[0]).toMatch(/^\*\*[A-Z]+ — orders-api\*\*/);
+  });
+
+  it("stays under 2000 characters and keeps the dashboard link", () => {
+    const long = buildAlertMessage({ ...base, summary: "x".repeat(5000) }, "incident", {
+      dashboardUrl: "http://localhost:3000",
+    });
+    const { content } = toDiscordPayload(long);
+    expect(content.length).toBeLessThanOrEqual(2000);
+    expect(content.endsWith(long.url)).toBe(true);
+  });
+});
+
+describe("email", () => {
+  it("is plain text, one-line subject, and lists every recipient", () => {
+    const message = buildAlertMessage({ ...base, service: "orders-api" }, "incident", {
+      dashboardUrl: "http://localhost:3000",
+    });
+    const email = toEmailRequest(
+      { ...message, title: "HIGH incident\r\nBcc: attacker@evil.example" },
+      { from: "alerts@example.com", to: ["a@example.com", "b@example.com"] },
+    );
+    expect(email.subject).toBe("HIGH incident Bcc: attacker@evil.example");
+    expect(email.to).toEqual(["a@example.com", "b@example.com"]);
+    expect(email.text).not.toContain("*");
+    expect(Object.keys(email).sort()).toEqual(["from", "subject", "text", "to"]); // no html field
+  });
+});
+
+describe("requestFor", () => {
+  const message = buildAlertMessage(base, "incident", { dashboardUrl: "http://localhost:3000" });
+  const now = new Date("2026-12-07T12:00:00Z");
+
+  it("signs a webhook body so a receiver can verify it and refuse a replay", () => {
+    const request = requestFor({ channel: "webhook", url: "https://hook.test", secret: "s3cret" }, message, now);
+    const timestamp = Math.floor(now.getTime() / 1000);
+    const expected = `v1=${createHmac("sha256", "s3cret").update(`${timestamp}.${request.body}`).digest("hex")}`;
+    expect(request.headers["x-obs-timestamp"]).toBe(String(timestamp));
+    expect(request.headers["x-obs-signature"]).toBe(expected);
+    expect(signWebhook("s3cret", timestamp, request.body)).toBe(expected);
+    expect(signWebhook("other", timestamp, request.body)).not.toBe(expected);
+  });
+
+  it("leaves a webhook unsigned without a secret, and never signs other channels", () => {
+    const plain = requestFor({ channel: "webhook", url: "https://hook.test" }, message, now);
+    expect(plain.headers["x-obs-signature"]).toBeUndefined();
+    const slack = requestFor({ channel: "slack", url: "https://hooks.slack.test", secret: "s3cret" }, message, now);
+    expect(slack.headers["x-obs-signature"]).toBeUndefined();
+  });
+
+  it("sends email with the API key as a bearer token, and discord as its own payload", () => {
+    const email = requestFor(
+      { channel: "email", url: "https://api.resend.com/emails", email: { apiKey: "re_key", from: "a@x.com", to: ["b@x.com"] } },
+      message,
+      now,
+    );
+    expect(email.headers["authorization"]).toBe("Bearer re_key");
+    expect(JSON.parse(email.body)).toMatchObject({ from: "a@x.com", to: ["b@x.com"] });
+
+    const discord = requestFor({ channel: "discord", url: "https://discord.test/api/webhooks/1/x" }, message, now);
+    expect(JSON.parse(discord.body).allowed_mentions).toEqual({ parse: [] });
+    expect(discord.headers["authorization"]).toBeUndefined();
+  });
+
+  it("refuses an email target with no credentials", () => {
+    expect(() => requestFor({ channel: "email", url: "https://api.resend.com/emails" }, message, now)).toThrow(/credentials/);
   });
 });

@@ -36,27 +36,37 @@ import {
   alertReasonsFor,
   buildAlertMessage,
   shouldAttempt,
-  toSlackPayload,
-  toWebhookPayload,
+  requestFor,
   type AlertChannel,
   type AlertCorrelation,
   type AlertMessage,
   type AlertReason,
+  type AlertTarget,
   type AttemptRecord,
 } from "./alerts";
 
 const SEND_TIMEOUT_MS = 10_000;
 
-export interface AlertTarget {
-  channel: AlertChannel;
-  url: string | null;
-}
+const RESEND_URL = "https://api.resend.com/emails";
 
-/** The channels configured in the environment, or `console` when there are none. */
+/**
+ * Every configured channel. With none configured, alerts print to stdout so a
+ * first run still shows what would have paged someone.
+ */
 export function configuredTargets(): AlertTarget[] {
   const targets: AlertTarget[] = [];
   if (env.SLACK_WEBHOOK_URL) targets.push({ channel: "slack", url: env.SLACK_WEBHOOK_URL });
-  if (env.ALERT_WEBHOOK_URL) targets.push({ channel: "webhook", url: env.ALERT_WEBHOOK_URL });
+  if (env.DISCORD_WEBHOOK_URL) targets.push({ channel: "discord", url: env.DISCORD_WEBHOOK_URL });
+  if (env.ALERT_WEBHOOK_URL) {
+    targets.push({ channel: "webhook", url: env.ALERT_WEBHOOK_URL, secret: env.ALERT_WEBHOOK_SECRET });
+  }
+  if (env.RESEND_API_KEY && env.EMAIL_FROM && env.EMAIL_TO) {
+    targets.push({
+      channel: "email",
+      url: RESEND_URL,
+      email: { apiKey: env.RESEND_API_KEY, from: env.EMAIL_FROM, to: env.EMAIL_TO },
+    });
+  }
   if (targets.length === 0) targets.push({ channel: "console", url: null });
   return targets;
 }
@@ -78,17 +88,22 @@ export interface SendAlertsOptions {
   targets?: AlertTarget[];
 }
 
-async function deliver(target: AlertTarget, message: AlertMessage): Promise<void> {
+export async function deliver(
+  target: AlertTarget,
+  message: AlertMessage,
+  fetchImpl: typeof fetch = fetch,
+  now: Date = new Date(),
+): Promise<void> {
   if (target.channel === "console" || target.url === null) {
     console.log(`\n[alert] ${message.title}\n${message.text}\n`);
     return;
   }
 
-  const body = target.channel === "slack" ? toSlackPayload(message) : toWebhookPayload(message);
-  const response = await fetch(target.url, {
+  const request = requestFor(target, message, now);
+  const response = await fetchImpl(request.url, {
     method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
+    headers: request.headers,
+    body: request.body,
     signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
   });
 

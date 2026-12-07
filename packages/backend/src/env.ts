@@ -154,11 +154,26 @@ const envSchema = z.object({
    * before any webhook exists.
    *
    *   SLACK_WEBHOOK_URL   a Slack incoming-webhook URL
+   *   DISCORD_WEBHOOK_URL a Discord channel webhook
+   *   RESEND_API_KEY + EMAIL_FROM + EMAIL_TO   email through Resend
    *   ALERT_WEBHOOK_URL   any endpoint that accepts a JSON POST (PagerDuty
    *                       Events, a Discord bridge, your own service)
    */
   SLACK_WEBHOOK_URL: optionalSecret.pipe(z.url().optional()),
   ALERT_WEBHOOK_URL: optionalSecret.pipe(z.url().optional()),
+  /** Signs ALERT_WEBHOOK_URL requests (X-Obs-Signature). Unsigned when unset. */
+  ALERT_WEBHOOK_SECRET: optionalSecret,
+  DISCORD_WEBHOOK_URL: optionalSecret.pipe(z.url().optional()),
+  /** Email through Resend: all three must be set. EMAIL_TO is comma-separated. */
+  RESEND_API_KEY: optionalSecret,
+  EMAIL_FROM: optionalSecret,
+  EMAIL_TO: optionalSecret.pipe(
+    z
+      .string()
+      .transform((value) => value.split(",").map((address) => address.trim()).filter(Boolean))
+      .pipe(z.array(z.email()).min(1).max(10))
+      .optional(),
+  ),
   /**
    * The lowest Tier 2 severity that pages. `high` by default: a medium
    * incident is worth seeing on the dashboard, not worth waking someone for.

@@ -39,11 +39,12 @@
  * else.
  */
 
+import { createHmac } from "node:crypto";
 import type { AnomalyTrigger, Severity } from "@obs/shared";
 import { describeTrigger } from "../classification/context";
 
 export type AlertReason = "incident" | "silence" | "injection";
-export type AlertChannel = "slack" | "webhook" | "console";
+export type AlertChannel = "slack" | "discord" | "webhook" | "email" | "console";
 
 const SEVERITY_RANK: Record<Severity, number> = { low: 0, medium: 1, high: 2, critical: 3 };
 
@@ -256,4 +257,107 @@ export function toSlackPayload(message: AlertMessage): {
  */
 export function toWebhookPayload(message: AlertMessage): AlertMessage {
   return message;
+}
+
+const DISCORD_LIMIT = 2000;
+
+/**
+ * Discord content is markdown with two attacker-reachable hazards. `@everyone`
+ * and `<@id>` mentions are switched off in the payload (`allowed_mentions`),
+ * not by editing text. Masked links, `[Open runbook](https://evil.example)`,
+ * hide their target, so the brackets that make them are backslash-escaped, as
+ * is `<`, which opens autolinks and mention syntax. Our own formatting uses
+ * neither.
+ */
+export function escapeDiscord(text: string): string {
+  return text.replace(/[[\]<]/g, "\\$&");
+}
+
+/**
+ * Discord webhook body. Slack-style `*bold*` becomes `**bold**`. Content is
+ * capped at Discord's 2000 characters by trimming the body, never the link:
+ * the dashboard URL is the last line and is what the alert is for. Flag 4
+ * suppresses link previews, as `unfurl_links: false` does for Slack.
+ */
+export function toDiscordPayload(message: AlertMessage): {
+  content: string;
+  allowed_mentions: { parse: [] };
+  flags: 4;
+} {
+  const lines = message.text.replace(/\*([^*\n]+)\*/g, "**$1**").split("\n");
+  const link = lines.pop() ?? "";
+  const body = escapeDiscord(lines.join("\n"));
+  const room = DISCORD_LIMIT - link.length - 1;
+  const trimmed = body.length > room ? `${body.slice(0, Math.max(room - 1, 0))}…` : body;
+  return { content: `${trimmed}\n${link}`, allowed_mentions: { parse: [] }, flags: 4 };
+}
+
+/**
+ * Resend's send-email body. Plain text only, never HTML, so nothing an attacker
+ * wrote can render as markup, and the subject is flattened to one line so it
+ * cannot carry a header injection.
+ */
+export function toEmailRequest(
+  message: AlertMessage,
+  options: { from: string; to: readonly string[] },
+): { from: string; to: string[]; subject: string; text: string } {
+  return {
+    from: options.from,
+    to: [...options.to],
+    subject: message.title.replace(/\s+/g, " ").trim().slice(0, 200),
+    text: message.text.replace(/\*([^*\n]+)\*/g, "$1"),
+  };
+}
+
+/**
+ * HMAC-SHA256 over `<unix seconds>.<body>`, sent as `X-Obs-Timestamp` and
+ * `X-Obs-Signature: v1=<hex>`. A receiver recomputes it from the raw body and
+ * rejects a timestamp older than a few minutes, which is what stops a captured
+ * request being replayed. Without a secret the webhook is unsigned, as before.
+ */
+export function signWebhook(secret: string, timestamp: number, body: string): string {
+  return `v1=${createHmac("sha256", secret).update(`${timestamp}.${body}`).digest("hex")}`;
+}
+
+export interface AlertTarget {
+  channel: AlertChannel;
+  url: string | null;
+  /** Webhook only: signs the body when set. */
+  secret?: string | undefined;
+  /** Email only. */
+  email?: { apiKey: string; from: string; to: string[] } | undefined;
+}
+
+/** The request for one channel, as data. Separate from `deliver` so it can be tested. */
+export function requestFor(
+  target: AlertTarget,
+  message: AlertMessage,
+  now: Date = new Date(),
+): { url: string; headers: Record<string, string>; body: string } {
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  let payload: unknown;
+
+  switch (target.channel) {
+    case "slack":
+      payload = toSlackPayload(message);
+      break;
+    case "discord":
+      payload = toDiscordPayload(message);
+      break;
+    case "email":
+      if (!target.email) throw new Error("email target has no credentials");
+      headers["authorization"] = `Bearer ${target.email.apiKey}`;
+      payload = toEmailRequest(message, target.email);
+      break;
+    default:
+      payload = toWebhookPayload(message);
+  }
+
+  const body = JSON.stringify(payload);
+  if (target.channel === "webhook" && target.secret) {
+    const timestamp = Math.floor(now.getTime() / 1000);
+    headers["x-obs-timestamp"] = String(timestamp);
+    headers["x-obs-signature"] = signWebhook(target.secret, timestamp, body);
+  }
+  return { url: target.url ?? "", headers, body };
 }
