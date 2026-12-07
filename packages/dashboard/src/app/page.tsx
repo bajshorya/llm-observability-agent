@@ -236,7 +236,8 @@ export default async function Home() {
           <div className="inner">
             <h2>Connect your app in a few minutes</h2>
             <p className="lede">
-              You run it yourself. Nothing is sent to us, and the AI is optional.
+              You run it yourself. Nothing is sent to us, and the AI is optional. The{" "}
+              <Link href="/docs">documentation</Link> has the full guide.
             </p>
             <ol className="steps">
               <li>
@@ -346,6 +347,7 @@ docker compose up -d`}</pre>
           <div className="inner">
             <span className="brand"><Mark size={18} />{PRODUCT_NAME}</span>
             <span>Open source under Apache-2.0.</span>
+            <Link href="/docs">Documentation</Link>
             <a href={REPO_URL} rel="noreferrer">Source on GitHub</a>
             <Link href="/anomalies" className="right">Open the dashboard</Link>
           </div>

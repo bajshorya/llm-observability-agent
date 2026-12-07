@@ -91,7 +91,7 @@ The details are under [Evals](#evals).
 | **Data** | schema migrations on open (`user_version`), WAL, retention (14 d logs, 90 d rollups), late logs re-aggregated |
 | **Alerts** | only real incidents, injection suspicions and silence; Slack mrkdwn escaped, unfurls off; retries capped; never carries a fix |
 | **Supply chain** | `pnpm audit` clean for production dependencies, frozen lockfile in CI |
-| **CI** | typecheck, 403 tests, dashboard build, and an end-to-end offline demo on every push |
+| **CI** | typecheck, 408 tests, dashboard build, and an end-to-end offline demo on every push |
 
 The full list, including what is **not** solved, is in
 [Security model](#security-model) and [Running it in production](#running-it-in-production).
@@ -204,7 +204,7 @@ Statistics only. No LLM, no API key, no cost.
 pnpm detect                 # roll up, then run the detectors once
 pnpm detect --watch 30      # repeat every 30s
 pnpm detect --rollup-only   # just recompute aggregates
-pnpm test                   # 403 tests; the detector and stats ones need no database
+pnpm test                   # 408 tests; the detector and stats ones need no database
 ```
 
 A firing window looks like this:
@@ -668,6 +668,12 @@ results, and copy-paste ways to connect an app. A strip under the headline reads
 this instance's own database, so it also says whether logs are arriving. The
 working pages sit behind it.
 
+`/docs` is the documentation: a quickstart, the log API, integrations, how
+detection works, AI providers and budget, commits, alerts, MCP, deployment,
+security, a configuration reference and troubleshooting. They are pages in this
+app, not a separate site, so they ship with the version you are running and sit
+behind the same `DASHBOARD_PASSWORD`. They need no database.
+
 `/anomalies` is the timeline — every anomaly newest first, severity in the
 left border, an errors-per-minute sparkline with the window shaded, and the
 funnel across the top: raised, classified, real, correlated. Dismissed windows
@@ -728,7 +734,7 @@ an API key. In rough order of cost.
 ```bash
 pnpm install
 pnpm typecheck                  # strict TS across five packages
-pnpm test                       # 403 tests, a few seconds, no network
+pnpm test                       # 408 tests, a few seconds, no network
 bash scripts/demo.sh            # the whole pipeline end to end
 ```
 
@@ -1193,7 +1199,7 @@ pnpm eval --diagnosis                 # score the Phase 4 set
 
 bash scripts/build-fixture-repo.sh    # the repo correlation reads
 
-pnpm test                 # 403 tests, no network required
+pnpm test                 # 408 tests, no network required
 pnpm retention --dry-run  # what the retention policy would delete
 pnpm db:studio            # browse the database
 sqlite3 data/dev.db "SELECT error_signature, COUNT(*) FROM logs \
