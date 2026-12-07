@@ -471,17 +471,34 @@ pnpm alert                          # send what is due (watch does this every ti
 | Variable | Default | |
 |---|---|---|
 | `SLACK_WEBHOOK_URL` | — | Slack incoming webhook |
+| `DISCORD_WEBHOOK_URL` | — | a Discord channel webhook |
+| `RESEND_API_KEY`, `EMAIL_FROM`, `EMAIL_TO` | — | email through [Resend](https://resend.com); all three, `EMAIL_TO` comma-separated |
 | `ALERT_WEBHOOK_URL` | — | any endpoint taking a JSON POST |
+| `ALERT_WEBHOOK_SECRET` | — | signs the webhook (below); unsigned when empty |
 | `ALERT_MIN_SEVERITY` | `high` | lowest Tier 2 severity that pages |
 | `DASHBOARD_URL` | `http://localhost:3000` | where alert links point |
 
-With neither URL set, alerts print to stdout. Two reasons page, and only two: a
-**real incident** at or above the threshold, and a **silent service**. Raw Tier 1
-firings never do — a deploy restart trips the same detectors as an outage, and
-the classifier is what keeps it off your phone. Every attempt is a row in
-`alerts`; a success is never repeated, a failing webhook is retried up to three
-times, and only anomalies from the last six hours are considered, so adding a
-webhook to an old database does not replay its history.
+With no channel set, alerts print to stdout; with several, each gets its own
+attempt and its own retry. Three reasons page, and only three: a **real
+incident** at or above the threshold, a **silent service**, and a window whose
+logs were **addressed to the classifier** when its verdict would not otherwise
+page. Raw Tier 1 firings never do — a deploy restart trips the same detectors as
+an outage, and the classifier is what keeps it off your phone. Every attempt is
+a row in `alerts`; a success is never repeated, a failing channel is retried up
+to three times, and only anomalies from the last six hours are considered, so
+adding a channel to an old database does not replay its history.
+
+Alert text includes a model's summary and raw error lines, which come from logs
+an attacker can write to, so each channel neutralises what it can render:
+Slack text is escaped and unfurling is off; Discord mentions are disabled in
+the payload, masked links are escaped and previews are suppressed; email is
+plain text with a one-line subject, never HTML.
+
+**Verifying the webhook.** With `ALERT_WEBHOOK_SECRET` set, each request carries
+`X-Obs-Timestamp` (unix seconds) and `X-Obs-Signature: v1=<hex>`, where the hex
+is `HMAC-SHA256(secret, "<timestamp>.<raw body>")`. Recompute it from the raw
+bytes, compare in constant time, and reject a timestamp older than a few
+minutes: that is what stops a captured request being replayed.
 
 ### Silence detection — the fourth detector
 
