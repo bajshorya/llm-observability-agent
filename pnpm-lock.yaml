@@ -86,6 +86,12 @@ importers:
 
   packages/dashboard:
     dependencies:
+      '@fontsource-variable/bricolage-grotesque':
+        specifier: 5.3.1
+        version: 5.3.1
+      '@fontsource-variable/jetbrains-mono':
+        specifier: 5.3.1
+        version: 5.3.1
       '@obs/backend':
         specifier: workspace:^
         version: link:../backend
@@ -666,6 +672,12 @@ packages:
 
   '@fastify/proxy-addr@5.1.0':
     resolution: {integrity: sha512-INS+6gh91cLUjB+PVHfu1UqcB76Sqtpyp7bnL+FYojhjygvOPA9ctiD/JDKsyD9Xgu4hUhCSJBPig/w7duNajw==}
+
+  '@fontsource-variable/bricolage-grotesque@5.3.1':
+    resolution: {integrity: sha512-fa9c5GsthD47je1Lx62e/n5/fFnVwnpi5pzVgWGeCwhuNuJF6Bcw8Uoocj+QdJwxeER1QyiOF4rMlc4kuEGVhQ==}
+
+  '@fontsource-variable/jetbrains-mono@5.3.1':
+    resolution: {integrity: sha512-vMT6GZLekHGSS+WxmiIcIiA7rStudDPKVMNezDVonS/8cVB12vyF0bhGAHWWBJuTq4c8VYf36/N+eMLhlPsQBg==}
 
   '@hono/node-server@2.1.11':
     resolution: {integrity: sha512-KzKz9vl4vvr1vgLHamj+g5uonbrj5NwAdO3yzOS6cd2HjALVeOgTgeZOyAzNxejbkfOOPIcvuf/Tg8l1pEFLog==}
@@ -2516,6 +2528,10 @@ snapshots:
     dependencies:
       '@fastify/forwarded': 3.0.1
       ipaddr.js: 2.4.0
+
+  '@fontsource-variable/bricolage-grotesque@5.3.1': {}
+
+  '@fontsource-variable/jetbrains-mono@5.3.1': {}
 
   '@hono/node-server@2.1.11(hono@4.13.23)':
     dependencies:

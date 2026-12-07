@@ -9,6 +9,8 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@fontsource-variable/bricolage-grotesque": "5.3.1",
+    "@fontsource-variable/jetbrains-mono": "5.3.1",
     "@obs/backend": "workspace:^",
     "@obs/shared": "workspace:^",
     "better-sqlite3": "^13.0.1",

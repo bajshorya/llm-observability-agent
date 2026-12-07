@@ -10,6 +10,7 @@
  */
 
 import Link from "next/link";
+import { Shell } from "../shell";
 import { formatAge } from "@/lib/format";
 import { ingestHealth } from "@/lib/first-run";
 import { NoDatabaseError } from "@/lib/db";
@@ -25,10 +26,10 @@ export default async function ServicesPage() {
   try {
     services = await getServiceOverview(now);
   } catch (error) {
-    if (error instanceof NoDatabaseError) return <NoDatabase />;
+    if (error instanceof NoDatabaseError) return <Shell active="services"><NoDatabase /></Shell>;
     throw error;
   }
-  if (services.length === 0) return <NoLogs now={now} />;
+  if (services.length === 0) return <Shell active="services"><NoLogs now={now} /></Shell>;
 
   const sorted = sortServices(services, now);
   const needAttention = sorted.filter(
@@ -36,13 +37,13 @@ export default async function ServicesPage() {
   ).length;
 
   return (
-    <>
+    <Shell active="services">
       <header className="site">
         <h1>Services</h1>
         <p>
           {services.length} service{services.length === 1 ? "" : "s"}
           {needAttention > 0 ? `, ${needAttention} needing a look` : ", none needing a look"}. The last-hour columns fill
-          in once detection has run (`pnpm watch`).
+          in once detection has run (<code className="mono">pnpm watch</code>).
         </p>
       </header>
       <table className="calls">
@@ -60,9 +61,9 @@ export default async function ServicesPage() {
           {sorted.map((row) => (
             <tr key={row.service}>
               <td className="mono">
-                <Link href={`/?service=${encodeURIComponent(row.service)}`}>{row.service}</Link>
+                <Link href={`/anomalies?service=${encodeURIComponent(row.service)}`}>{row.service}</Link>
               </td>
-              <td>{ingestHealth(row.lastLogAt, now)}</td>
+              <td><span className={`pill ${ingestHealth(row.lastLogAt, now)}`}>{ingestHealth(row.lastLogAt, now)}</span></td>
               <td>{formatAge(row.lastLogAt, now)}</td>
               <td>{row.linesLastHour ?? "—"}</td>
               <td>{errorRateLabel(row.errorsLastHour, row.linesLastHour)}</td>
@@ -71,6 +72,6 @@ export default async function ServicesPage() {
           ))}
         </tbody>
       </table>
-    </>
+    </Shell>
   );
 }

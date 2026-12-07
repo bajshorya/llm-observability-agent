@@ -25,14 +25,15 @@
  */
 
 import Link from "next/link";
+import { Shell } from "../shell";
 import { anomalyStatuses, severities } from "@obs/shared";
 import { chartRange, minuteGrid } from "@/lib/chart";
 import { isFiltered, parseFilters, sinceOptions, verdicts } from "@/lib/filters";
 import { formatAge, formatWindow, severityClass } from "@/lib/format";
 import { getFunnel, getIngestStatus, getSeries, listAnomalies, listServices } from "@/lib/queries";
 import { NoDatabaseError } from "@/lib/db";
-import { Sparkline } from "./charts";
-import { LogsButNoAnomalies, NoDatabase, NoLogs } from "./first-run";
+import { Sparkline } from "../charts";
+import { LogsButNoAnomalies, NoDatabase, NoLogs } from "../first-run";
 
 export const dynamic = "force-dynamic";
 
@@ -59,8 +60,8 @@ export default async function TimelinePage({
   const filters = parseFilters(await searchParams);
   const header = (
     <header className="site">
-      <h1>Observability Agent</h1>
-      <p>Cheap statistics detect; a model reads only what they flagged; commits explain what survives.</p>
+      <h1>Anomalies</h1>
+      <p>Statistics flag unusual windows, a model decides which are real, and commits explain what survives.</p>
     </header>
   );
 
@@ -71,10 +72,10 @@ export default async function TimelinePage({
     // The backend has not created the database yet. Anything else is a real failure.
     if (!(error instanceof NoDatabaseError)) throw error;
     return (
-      <>
+      <Shell active="anomalies">
         {header}
         <NoDatabase />
-      </>
+      </Shell>
     );
   }
   const [rows, funnel, services] = loaded;
@@ -95,7 +96,7 @@ export default async function TimelinePage({
   const filtered = isFiltered(filters);
 
   return (
-    <>
+    <Shell active="anomalies">
       {header}
 
       {funnel.anomalies > 0 && (
@@ -180,7 +181,7 @@ export default async function TimelinePage({
           </label>
           <div className="actions">
             <button type="submit">Apply</button>
-            {filtered && <Link href="/">Clear</Link>}
+            {filtered && <Link href="/anomalies">Clear</Link>}
           </div>
         </form>
       )}
@@ -195,7 +196,7 @@ export default async function TimelinePage({
         <div className="empty">
           <h2>No anomalies match these filters</h2>
           <p>
-            <Link href="/">Clear the filters</Link> to see all {funnel.anomalies}.
+            <Link href="/anomalies">Clear the filters</Link> to see all {funnel.anomalies}.
           </p>
         </div>
       ) : (
@@ -253,6 +254,6 @@ export default async function TimelinePage({
           })}
         </>
       )}
-    </>
+    </Shell>
   );
 }

@@ -28,6 +28,7 @@
  */
 
 import Link from "next/link";
+import { Shell } from "../../shell";
 import { notFound } from "next/navigation";
 import { renderContextForAnomaly } from "@obs/backend/src/classification/classify";
 import { chartRange, minuteGrid } from "@/lib/chart";
@@ -75,8 +76,8 @@ export default async function AnomalyPage({ params }: { params: Promise<{ id: st
   const silentOnly = anomaly.triggers.every((trigger) => trigger.kind === "service_silent");
 
   return (
-    <>
-      <Link href="/" className="back">← all anomalies</Link>
+    <Shell active="anomalies">
+      <Link href="/anomalies" className="back">← all anomalies</Link>
 
       <header className="site">
         <h1>{anomaly.service}</h1>
@@ -338,6 +339,6 @@ export default async function AnomalyPage({ params }: { params: Promise<{ id: st
           </table>
         )}
       </section>
-    </>
+    </Shell>
   );
 }

@@ -19,6 +19,7 @@
  */
 
 import Link from "next/link";
+import { Shell } from "../shell";
 import { getCostSummary, type UsageGroup } from "@/lib/queries";
 import { DayBars } from "../charts";
 
@@ -65,8 +66,8 @@ export default async function CostsPage() {
   const neverCalled = cost.anomaliesTotal - cost.anomaliesWithCalls;
 
   return (
-    <>
-      <Link href="/" className="back">← all anomalies</Link>
+    <Shell active="costs">
+      <Link href="/anomalies" className="back">← all anomalies</Link>
 
       <header className="site">
         <h1>Model cost</h1>
@@ -158,6 +159,6 @@ export default async function CostsPage() {
           </section>
         </>
       )}
-    </>
+    </Shell>
   );
 }

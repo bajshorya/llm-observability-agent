@@ -92,7 +92,7 @@ export function LogsButNoAnomalies({ services, now }: { services: IngestService[
           {services.map((service) => (
             <tr key={service.service}>
               <td className="mono">{service.service}</td>
-              <td>{ingestHealth(service.lastLogAt, now)}</td>
+              <td><span className={`pill ${ingestHealth(service.lastLogAt, now)}`}>{ingestHealth(service.lastLogAt, now)}</span></td>
               <td>{formatAge(service.lastLogAt, now)}</td>
               <td>{service.linesLastHour ?? "—"}</td>
             </tr>

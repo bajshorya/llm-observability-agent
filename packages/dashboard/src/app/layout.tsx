@@ -1,26 +1,19 @@
-import Link from "next/link";
 import type { ReactNode } from "react";
+import "@fontsource-variable/bricolage-grotesque";
+import "@fontsource-variable/jetbrains-mono";
 import "./globals.css";
+import { PRODUCT_NAME } from "@/lib/product";
 
 export const metadata = {
-  title: "Observability Agent",
-  description: "Statistical detection, LLM judgement, and commit correlation — with the reasoning shown.",
+  title: PRODUCT_NAME,
+  description:
+    "Statistics watch your logs for free. An AI reads only the windows they flag, decides if they are real incidents, and names the commit most likely responsible.",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en">
-      <body>
-        <div className="wrap">
-          <nav className="top">
-            <Link href="/">Anomalies</Link>
-            <Link href="/services">Services</Link>
-            <Link href="/costs">Cost</Link>
-            <span className="readonly">read-only</span>
-          </nav>
-          {children}
-        </div>
-      </body>
+      <body>{children}</body>
     </html>
   );
 }
