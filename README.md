@@ -564,6 +564,35 @@ service, sha and environment stored twice is one row (201, then 200 with
 but **not yet read by any prompt**: the correlation packet is fixed inside the
 golden cases, and changing it means re-capturing and re-measuring all of them.
 
+### Coding agents (MCP)
+
+A read-only [Model Context Protocol](https://modelcontextprotocol.io) server
+lets Claude Code, Cursor or any MCP client ask what broke and which commit did
+it, then apply the fix itself, with you watching:
+
+```bash
+claude mcp add obs-agent -- pnpm --silent --dir /absolute/path/to/this/repo mcp
+```
+
+or in any client's JSON config:
+
+```json
+{ "mcpServers": { "obs-agent": { "command": "pnpm", "args": ["--silent", "--dir", "/absolute/path/to/this/repo", "mcp"] } } }
+```
+
+Three tools: `list_incidents` (real by default, newest first), `get_incident`
+(the verdict, the blamed commit or `null`, the root cause and a suggested fix
+that is **not applied**) and `get_costs`. None of them classifies, correlates or
+diagnoses, because each of those spends model quota and a tool an agent can
+loop on drains a day of it. The database is opened read-only by SQLite itself.
+
+`--silent` matters: without it pnpm prints a banner on stdout, which is the
+protocol channel. Every response carries a notice that its text was derived
+from logs and commit messages and may be attacker-written, and an incident the
+injection guard flagged shows the guard's evidence beside it. The server reads
+the SQLite file directly, so it needs file access to it; it cannot read the
+database inside the Docker volume from the host.
+
 ### Docker
 
 ```bash
