@@ -526,6 +526,38 @@ every interface — and since logs are what the models read, an open ingest is
 also an open way into their prompts. One key per deployment: it does not stop
 one authorised service writing under another's name.
 
+### OpenTelemetry — no code change
+
+Any service already instrumented with OpenTelemetry can ship logs here. Point
+its OTLP/HTTP **JSON** exporter at the backend:
+
+```bash
+OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=http://localhost:4000/v1/logs
+OTEL_EXPORTER_OTLP_LOGS_PROTOCOL=http/json
+OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <INGEST_API_KEY>"   # when a key is set
+OTEL_SERVICE_NAME=orders-api
+```
+
+`service.name` becomes the service, `severityNumber` the level (13–16 warn,
+17–20 error, 21+ fatal, everything else info) and the body the message. Entries
+go through the same validation, sanitising and key check as `/ingest`; the
+reply is OTLP's own (`{}`, or `partialSuccess` with a rejected count). Limits:
+JSON only (protobuf answers 415), no gzip request bodies, and no idempotency
+cache, because exporters do not send an `Idempotency-Key`.
+
+### Docker
+
+```bash
+docker compose up        # backend :4000, dashboard :3000, watch loop
+```
+
+Three services from one image, one volume for the database, published on the
+host's loopback only. Keys and settings come from your `.env`; set
+`INGEST_API_KEY` and `DASHBOARD_PASSWORD` before exposing anything, because the
+containers listen on every interface internally. The watch loop calls no model
+unless you set `WATCH_ARGS="--llm --budget 15"`; correlation with `--llm` also
+needs a repository to read, which this compose file does not mount.
+
 ---
 
 ## Dashboard (Phase 5)
