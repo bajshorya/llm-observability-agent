@@ -180,6 +180,17 @@ export const migrations: readonly Migration[] = [
       );
     },
   },
+  {
+    version: 4,
+    name: "deploy_markers",
+    up(sqlite) {
+      sqlite.exec(
+        "CREATE TABLE IF NOT EXISTS deploys (id text PRIMARY KEY NOT NULL, service text NOT NULL, sha text NOT NULL, environment text NOT NULL, deployed_at integer NOT NULL, created_at integer NOT NULL)",
+      );
+      sqlite.exec("CREATE UNIQUE INDEX IF NOT EXISTS deploys_identity_idx ON deploys (service, sha, environment)");
+      sqlite.exec("CREATE INDEX IF NOT EXISTS deploys_service_time_idx ON deploys (service, deployed_at)");
+    },
+  },
 ];
 
 export const LATEST_VERSION = migrations.at(-1)?.version ?? 0;

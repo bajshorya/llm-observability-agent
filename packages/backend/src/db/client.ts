@@ -59,6 +59,7 @@ const missing = missingColumns(sqlite, [
   schema.llmCalls,
   schema.alerts,
   schema.rollupState,
+  schema.deploys,
 ]);
 if (missing.length > 0) {
   throw new Error(

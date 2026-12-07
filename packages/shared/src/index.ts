@@ -30,5 +30,6 @@ export * from "./schemas/log";
 export * from "./schemas/anomaly";
 export * from "./schemas/agents";
 export * from "./schemas/commit";
+export * from "./schemas/deploy";
 export * from "./signature";
 export * from "./sanitize";

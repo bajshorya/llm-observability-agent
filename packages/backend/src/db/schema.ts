@@ -269,6 +269,28 @@ export const rollupState = sqliteTable("rollup_state", {
   lastLogRowid: integer("last_log_rowid").notNull(),
 });
 
+/**
+ * What shipped, and when: one row per (service, sha, environment), sent by CI
+ * through `POST /deploys`. Stored and visible, but deliberately NOT part of the
+ * correlation packet yet: that packet is embedded in every golden case, so
+ * adding to it invalidates all of them. Kept forever, like verdicts.
+ */
+export const deploys = sqliteTable(
+  "deploys",
+  {
+    id: id(),
+    service: text("service").notNull(),
+    sha: text("sha").notNull(),
+    environment: text("environment").notNull(),
+    deployedAt: integer("deployed_at", { mode: "timestamp_ms" }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("deploys_identity_idx").on(t.service, t.sha, t.environment),
+    index("deploys_service_time_idx").on(t.service, t.deployedAt),
+  ],
+);
+
 export type LogRow = typeof logs.$inferSelect;
 export type NewLogRow = typeof logs.$inferInsert;
 export type AnomalyRow = typeof anomalies.$inferSelect;
