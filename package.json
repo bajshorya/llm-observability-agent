@@ -24,7 +24,8 @@
     "db:push": "pnpm --filter @obs/backend db:push",
     "db:studio": "pnpm --filter @obs/backend db:studio",
     "typecheck": "pnpm -r exec tsc --noEmit",
-    "retention": "pnpm --filter @obs/backend retention"
+    "retention": "pnpm --filter @obs/backend retention",
+    "mcp": "pnpm --filter @obs/mcp start"
   },
   "devDependencies": {
     "@types/node": "^26.1.2",
