@@ -39,6 +39,7 @@
  * WHAT IT EXPORTS
  *   - `defaultLookback`     the bounds, with their reasoning above
  *   - `resolveTargetRepo`   TARGET_REPO_PATH -> absolute path, verified
+ *   (with GITHUB_REPO set, the two functions below read GitHub instead; github.ts)
  *   - `collectCommits`      the anomaly window -> a validated CommitWindow
  *   - `commitBySha`         one commit with its diff, for Phase 4
  */
@@ -49,6 +50,7 @@ import { promisify } from "node:util";
 import { commitWindowSchema, type CandidateCommit, type CommitWindow } from "@obs/shared";
 import { REPO_ROOT, env } from "../env";
 import { GIT_LOG_ARGS, parseGitLog } from "./commits";
+import { collectGithubCommits, githubCommitBySha } from "./github";
 
 const execFileAsync = promisify(execFile);
 
@@ -63,6 +65,13 @@ const run = (file: string, args: readonly string[], options: { maxBuffer: number
     ...options,
     env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" },
   });
+
+/**
+ * GitHub when `GITHUB_REPO` is set, unless a path was passed explicitly (the
+ * `--repo` flag), which always means local git. See github.ts.
+ */
+const useGithub = (repoPath: string | undefined): boolean =>
+  repoPath === undefined && env.GITHUB_REPO !== undefined;
 
 /** A full or abbreviated commit id, and nothing else. */
 export const SHA_PATTERN = /^[0-9a-f]{7,40}$/i;
@@ -138,6 +147,7 @@ export async function commitBySha(
    * file. Not relying on the caller is the point.
    */
   if (!SHA_PATTERN.test(sha)) return null;
+  if (useGithub(repoPath)) return githubCommitBySha(sha);
 
   const repo = await resolveTargetRepo(repoPath);
 
@@ -180,6 +190,11 @@ export async function collectCommits(options: CollectCommitsOptions): Promise<Co
 
   const until = options.until;
   const since = new Date(until.getTime() - lookbackHours * 60 * 60 * 1000);
+
+  if (useGithub(options.repoPath)) {
+    const commits = await collectGithubCommits({ since, until, maxCommits });
+    return commitWindowSchema.parse({ commits, since, until } satisfies CommitWindow);
+  }
 
   const repo = await resolveTargetRepo(options.repoPath);
 
