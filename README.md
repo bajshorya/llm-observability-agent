@@ -657,13 +657,18 @@ This makes it a URL.
 pnpm dashboard        # localhost:3000, reads DATABASE_URL like every other command
 ```
 
-Before there is anything to show, `/` says what to do next instead of an error:
+Before there is anything to show, `/anomalies` says what to do next instead of an error:
 no database yet ("waiting for the backend"), an empty database (copy-paste curl,
 OpenTelemetry and Node snippets, which refresh themselves until the first log
 lands), or logs but no anomalies (each service, how recently it logged and how
 much, and how much history detection needs before it will judge one).
 
-Four pages. `/` is the timeline — every anomaly newest first, severity in the
+`/` is the product page: what it does, a replay of one incident, the measured
+results, and copy-paste ways to connect an app. A strip under the headline reads
+this instance's own database, so it also says whether logs are arriving. The
+working pages sit behind it.
+
+`/anomalies` is the timeline — every anomaly newest first, severity in the
 left border, an errors-per-minute sparkline with the window shaded, and the
 funnel across the top: raised, classified, real, correlated. Dismissed windows
 stay in the list by default, because they are the evidence that the expensive
