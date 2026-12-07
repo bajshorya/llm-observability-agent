@@ -545,6 +545,25 @@ reply is OTLP's own (`{}`, or `partialSuccess` with a rejected count). Limits:
 JSON only (protobuf answers 415), no gzip request bodies, and no idempotency
 cache, because exporters do not send an `Idempotency-Key`.
 
+### Deploy markers — telling it what shipped
+
+One step at the end of your deploy job records which commit went live:
+
+```yaml
+- name: Record the deploy
+  run: |
+    curl -fsS -X POST "$OBS_URL/deploys" \
+      -H "Authorization: Bearer ${{ secrets.OBS_INGEST_KEY }}" \
+      -H "Content-Type: application/json" \
+      -d "{\"service\":\"orders-api\",\"sha\":\"$GITHUB_SHA\"}"
+```
+
+`environment` defaults to `production` and `deployedAt` to now. The same
+service, sha and environment stored twice is one row (201, then 200 with
+`duplicate: true`), so a retried job is harmless. Markers are stored and kept
+but **not yet read by any prompt**: the correlation packet is fixed inside the
+golden cases, and changing it means re-capturing and re-measuring all of them.
+
 ### Docker
 
 ```bash
