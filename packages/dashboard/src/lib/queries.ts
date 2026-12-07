@@ -35,6 +35,7 @@ import {
 } from "@obs/backend/src/db/schema";
 import type { AnomalyStatus, AnomalyTrigger, Severity } from "@obs/shared";
 import type { RollupPoint } from "./chart";
+import type { ServiceRow } from "./services";
 import { sinceOptions, type AnomalyFilters } from "./filters";
 
 export interface AnomalyRow {
@@ -560,5 +561,47 @@ export async function getIngestStatus(now: Date = new Date(), limit = 50): Promi
     service: row.service,
     lastLogAt: new Date(row.lastLogAt),
     linesLastHour: lines.get(row.service) ?? null,
+  }));
+}
+
+// --- services overview ---------------------------------------------------------
+
+/**
+ * Every service that has logged, with the numbers that say whether it is
+ * healthy: how recently it spoke, its last hour of lines and errors, and how
+ * many anomalies are still open. Built on `getIngestStatus` (last log and
+ * lines) plus two small grouped reads.
+ *
+ * Capped at 100 services; ordering is the page's job (`sortServices`).
+ */
+export async function getServiceOverview(now: Date = new Date(), limit = 100): Promise<ServiceRow[]> {
+  const base = await getIngestStatus(now, limit);
+  if (base.length === 0) return [];
+
+  const errors = await db
+    .select({ service: metricsRollup.service, errors: sql<number>`sum(${metricsRollup.errorCount})` })
+    .from(metricsRollup)
+    .where(
+      and(
+        eq(metricsRollup.endpoint, ""),
+        gte(metricsRollup.bucketStart, new Date(now.getTime() - 3_600_000)),
+      ),
+    )
+    .groupBy(metricsRollup.service);
+  const errorsByService = new Map(errors.map((row) => [row.service, row.errors]));
+
+  const open = await db
+    .select({ service: anomalies.service, n: sql<number>`count(*)` })
+    .from(anomalies)
+    .where(sql`${anomalies.status} != 'resolved'`)
+    .groupBy(anomalies.service);
+  const openByService = new Map(open.map((row) => [row.service, row.n]));
+
+  return base.map((row) => ({
+    service: row.service,
+    lastLogAt: row.lastLogAt,
+    linesLastHour: row.linesLastHour,
+    errorsLastHour: row.linesLastHour === null ? null : (errorsByService.get(row.service) ?? 0),
+    openAnomalies: openByService.get(row.service) ?? 0,
   }));
 }

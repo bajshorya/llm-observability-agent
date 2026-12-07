@@ -14,6 +14,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         <div className="wrap">
           <nav className="top">
             <Link href="/">Anomalies</Link>
+            <Link href="/services">Services</Link>
             <Link href="/costs">Cost</Link>
             <span className="readonly">read-only</span>
           </nav>
