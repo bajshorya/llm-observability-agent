@@ -16,7 +16,6 @@
  */
 
 import Link from "next/link";
-import "@fontsource-variable/big-shoulders-display";
 import { NoDatabaseError } from "@/lib/db";
 import { formatAge } from "@/lib/format";
 import { sendSnippets } from "@/lib/first-run";

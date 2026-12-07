@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import "@fontsource-variable/bricolage-grotesque";
 import "@fontsource-variable/jetbrains-mono";
+import "@fontsource-variable/big-shoulders-display";
 import "./globals.css";
 import { PRODUCT_NAME } from "@/lib/product";
 
