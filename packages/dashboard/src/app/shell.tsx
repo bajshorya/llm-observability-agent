@@ -9,13 +9,14 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { PRODUCT_NAME, REPO_URL } from "@/lib/product";
 
-export type NavKey = "home" | "anomalies" | "services" | "costs";
+export type NavKey = "home" | "anomalies" | "services" | "costs" | "docs";
 
 const LINKS: Array<{ key: NavKey; href: string; label: string }> = [
   { key: "home", href: "/", label: "Overview" },
   { key: "anomalies", href: "/anomalies", label: "Anomalies" },
   { key: "services", href: "/services", label: "Services" },
   { key: "costs", href: "/costs", label: "Cost" },
+  { key: "docs", href: "/docs", label: "Docs" },
 ];
 
 /** A sonar mark: a point, and the rings it sends out. Decorative. */
