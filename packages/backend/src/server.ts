@@ -48,6 +48,7 @@ import { sql } from "drizzle-orm";
 import { databasePath, db } from "./db/client";
 import { logs } from "./db/schema";
 import { env } from "./env";
+import { registerDeploysRoute } from "./routes/deploys";
 import { registerIngestRoute } from "./routes/ingest";
 
 /**
@@ -86,6 +87,7 @@ app.get("/health", async (_request, reply) => {
 });
 
 registerIngestRoute(app);
+registerDeploysRoute(app);
 
 async function start(): Promise<void> {
   try {

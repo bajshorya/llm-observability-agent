@@ -110,21 +110,21 @@ function describeIssue(error: z.ZodError): string {
   return path ? `${path}: ${issue.message}` : issue.message;
 }
 
-export function registerIngestRoute(app: FastifyInstance): void {
-  /**
-   * `onRequest`, not the handler: it runs before Fastify reads and parses the
-   * body, so an unauthenticated client cannot make the server parse up to
-   * 16 MB of JSON just to be told no.
-   */
-  const requireKey = async (request: FastifyRequest, reply: FastifyReply) => {
-    if (!isIngestAuthorized(request.headers.authorization, env.INGEST_API_KEY)) {
-      return reply.code(401).send({
-        error: "unauthorized",
-        message: "This endpoint requires Authorization: Bearer <INGEST_API_KEY>.",
-      });
-    }
-  };
+/**
+ * `onRequest`, not the handler: it runs before Fastify reads and parses the
+ * body, so an unauthenticated client cannot make the server parse up to
+ * 16 MB of JSON just to be told no.
+ */
+export const requireKey = async (request: FastifyRequest, reply: FastifyReply) => {
+  if (!isIngestAuthorized(request.headers.authorization, env.INGEST_API_KEY)) {
+    return reply.code(401).send({
+      error: "unauthorized",
+      message: "This endpoint requires Authorization: Bearer <INGEST_API_KEY>.",
+    });
+  }
+};
 
+export function registerIngestRoute(app: FastifyInstance): void {
   const seen = new IdempotencyCache();
 
   /** Validates, sanitises and stores raw entries; shared by `/ingest` and OTLP `/v1/logs`. */
