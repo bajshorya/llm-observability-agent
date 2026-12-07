@@ -29,8 +29,10 @@ import { anomalyStatuses, severities } from "@obs/shared";
 import { chartRange, minuteGrid } from "@/lib/chart";
 import { isFiltered, parseFilters, sinceOptions, verdicts } from "@/lib/filters";
 import { formatAge, formatWindow, severityClass } from "@/lib/format";
-import { getFunnel, getSeries, listAnomalies, listServices } from "@/lib/queries";
+import { getFunnel, getIngestStatus, getSeries, listAnomalies, listServices } from "@/lib/queries";
+import { NoDatabaseError } from "@/lib/db";
 import { Sparkline } from "./charts";
+import { LogsButNoAnomalies, NoDatabase, NoLogs } from "./first-run";
 
 export const dynamic = "force-dynamic";
 
@@ -55,7 +57,29 @@ export default async function TimelinePage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const filters = parseFilters(await searchParams);
-  const [rows, funnel, services] = await Promise.all([listAnomalies(filters), getFunnel(), listServices()]);
+  const header = (
+    <header className="site">
+      <h1>Observability Agent</h1>
+      <p>Cheap statistics detect; a model reads only what they flagged; commits explain what survives.</p>
+    </header>
+  );
+
+  let loaded: [Awaited<ReturnType<typeof listAnomalies>>, Awaited<ReturnType<typeof getFunnel>>, string[]];
+  try {
+    loaded = await Promise.all([listAnomalies(filters), getFunnel(), listServices()]);
+  } catch (error) {
+    // The backend has not created the database yet. Anything else is a real failure.
+    if (!(error instanceof NoDatabaseError)) throw error;
+    return (
+      <>
+        {header}
+        <NoDatabase />
+      </>
+    );
+  }
+  const [rows, funnel, services] = loaded;
+  const now = new Date();
+  const firstRun = funnel.anomalies === 0 ? await getIngestStatus(now) : null;
 
   const series = await Promise.all(
     rows.map(async (row) => {
@@ -72,38 +96,37 @@ export default async function TimelinePage({
 
   return (
     <>
-      <header className="site">
-        <h1>Observability Agent</h1>
-        <p>Cheap statistics detect; a model reads only what they flagged; commits explain what survives.</p>
-      </header>
+      {header}
 
-      <section className="funnel">
-        <div className="step">
-          <div className="n">{funnel.anomalies}</div>
-          <div className="k">Anomalies</div>
-          <div className="note">Tier 1, free</div>
-        </div>
-        <div className="step">
-          <div className="n">{funnel.classified}</div>
-          <div className="k">Classified</div>
-          <div className="note">{funnel.anomalies - funnel.classified} never reached a model</div>
-        </div>
-        <div className="step">
-          <div className="n">{funnel.realIncidents}</div>
-          <div className="k">Real incidents</div>
-          <div className="note">{funnel.dismissed} dismissed as benign</div>
-        </div>
-        <div className="step">
-          <div className="n">{funnel.correlated}</div>
-          <div className="k">Correlated</div>
-          <div className="note">{funnel.attributed} named a commit</div>
-        </div>
-        <div className="step">
-          <div className="n">{funnel.diagnosed}</div>
-          <div className="k">Diagnosed</div>
-          <div className="note">0 applied — human gate</div>
-        </div>
-      </section>
+      {funnel.anomalies > 0 && (
+        <section className="funnel">
+          <div className="step">
+            <div className="n">{funnel.anomalies}</div>
+            <div className="k">Anomalies</div>
+            <div className="note">Tier 1, free</div>
+          </div>
+          <div className="step">
+            <div className="n">{funnel.classified}</div>
+            <div className="k">Classified</div>
+            <div className="note">{funnel.anomalies - funnel.classified} never reached a model</div>
+          </div>
+          <div className="step">
+            <div className="n">{funnel.realIncidents}</div>
+            <div className="k">Real incidents</div>
+            <div className="note">{funnel.dismissed} dismissed as benign</div>
+          </div>
+          <div className="step">
+            <div className="n">{funnel.correlated}</div>
+            <div className="k">Correlated</div>
+            <div className="note">{funnel.attributed} named a commit</div>
+          </div>
+          <div className="step">
+            <div className="n">{funnel.diagnosed}</div>
+            <div className="k">Diagnosed</div>
+            <div className="note">0 applied — human gate</div>
+          </div>
+        </section>
+      )}
 
       {funnel.anomalies > 0 && (
         <form className="filters" method="get" action="/">
@@ -163,18 +186,11 @@ export default async function TimelinePage({
       )}
 
       {funnel.anomalies === 0 ? (
-        <div className="empty">
-          <h2>Nothing detected yet</h2>
-          <p>The database has no anomalies. Send it logs and run detection:</p>
-          <pre>{`pnpm backend                                  # terminal 1
-pnpm generate backfill --minutes 120          # terminal 2
-pnpm generate inject --scenario new-error --minutes 5
-pnpm watch --once --classify                  # detect, classify, alert`}</pre>
-          <p>
-            From a real service, use <code className="mono">@obs/client</code> — see the README. This page
-            reads the same database those commands write to.
-          </p>
-        </div>
+        firstRun && firstRun.length > 0 ? (
+          <LogsButNoAnomalies services={firstRun} now={now} />
+        ) : (
+          <NoLogs now={now} />
+        )
       ) : rows.length === 0 ? (
         <div className="empty">
           <h2>No anomalies match these filters</h2>

@@ -32,6 +32,9 @@ import * as schema from "@obs/backend/src/db/schema";
 
 type Db = BetterSQLite3Database<typeof schema>;
 
+/** The file is not there yet: the backend has not started. The home page treats this as a first-run state, not a failure. */
+export class NoDatabaseError extends Error {}
+
 const globalForDb = globalThis as unknown as { obsDashboardDb?: Db };
 
 function open(): Db {
@@ -39,7 +42,7 @@ function open(): Db {
   try {
     sqlite = new Database(databasePath, { readonly: true, fileMustExist: true });
   } catch (error) {
-    throw new Error(
+    throw new NoDatabaseError(
       `No database at ${databasePath}. Start the backend (\`pnpm backend\`) or run any pnpm command ` +
         "once to create it, or point DATABASE_URL at an existing one.",
       { cause: error },

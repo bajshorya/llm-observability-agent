@@ -516,3 +516,49 @@ export async function getCostSummary(days = 14, now: Date = new Date()): Promise
     anomaliesTotal: anomalyTotal?.n ?? 0,
   };
 }
+
+// --- first run -----------------------------------------------------------------
+
+export interface IngestService {
+  service: string;
+  lastLogAt: Date;
+  /** Log lines in the last hour, from the rollup. Null until detection has run once. */
+  linesLastHour: number | null;
+}
+
+/**
+ * Which services have sent logs, newest first. Only called when there are no
+ * anomalies yet, so it never runs on a long-lived busy system.
+ *
+ * shortcut: the per-service last-log read scans the (service, timestamp)
+ * index, which is fine until a system with zero anomalies has tens of millions
+ * of lines; upgrade by reading the newest rollup bucket per service instead.
+ */
+export async function getIngestStatus(now: Date = new Date(), limit = 50): Promise<IngestService[]> {
+  const lastSeen = sql<number>`max(${logs.timestamp})`;
+  const seen = await db
+    .select({ service: logs.service, lastLogAt: lastSeen })
+    .from(logs)
+    .groupBy(logs.service)
+    .orderBy(desc(lastSeen))
+    .limit(limit);
+  if (seen.length === 0) return [];
+
+  const rolled = await db
+    .select({ service: metricsRollup.service, lines: sql<number>`sum(${metricsRollup.requestCount})` })
+    .from(metricsRollup)
+    .where(
+      and(
+        eq(metricsRollup.endpoint, ""),
+        gte(metricsRollup.bucketStart, new Date(now.getTime() - 3_600_000)),
+      ),
+    )
+    .groupBy(metricsRollup.service);
+  const lines = new Map(rolled.map((row) => [row.service, row.lines]));
+
+  return seen.map((row) => ({
+    service: row.service,
+    lastLogAt: new Date(row.lastLogAt),
+    linesLastHour: lines.get(row.service) ?? null,
+  }));
+}

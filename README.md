@@ -91,7 +91,7 @@ The details are under [Evals](#evals).
 | **Data** | schema migrations on open (`user_version`), WAL, retention (14 d logs, 90 d rollups), late logs re-aggregated |
 | **Alerts** | only real incidents, injection suspicions and silence; Slack mrkdwn escaped, unfurls off; retries capped; never carries a fix |
 | **Supply chain** | `pnpm audit` clean for production dependencies, frozen lockfile in CI |
-| **CI** | typecheck, 352 tests, dashboard build, and an end-to-end offline demo on every push |
+| **CI** | typecheck, 396 tests, dashboard build, and an end-to-end offline demo on every push |
 
 The full list, including what is **not** solved, is in
 [Security model](#security-model) and [Running it in production](#running-it-in-production).
@@ -204,7 +204,7 @@ Statistics only. No LLM, no API key, no cost.
 pnpm detect                 # roll up, then run the detectors once
 pnpm detect --watch 30      # repeat every 30s
 pnpm detect --rollup-only   # just recompute aggregates
-pnpm test                   # 352 tests; the detector and stats ones need no database
+pnpm test                   # 396 tests; the detector and stats ones need no database
 ```
 
 A firing window looks like this:
@@ -657,6 +657,12 @@ This makes it a URL.
 pnpm dashboard        # localhost:3000, reads DATABASE_URL like every other command
 ```
 
+Before there is anything to show, `/` says what to do next instead of an error:
+no database yet ("waiting for the backend"), an empty database (copy-paste curl,
+OpenTelemetry and Node snippets, which refresh themselves until the first log
+lands), or logs but no anomalies (each service, how recently it logged and how
+much, and how much history detection needs before it will judge one).
+
 Three pages. `/` is the timeline — every anomaly newest first, severity in the
 left border, an errors-per-minute sparkline with the window shaded, and the
 funnel across the top: raised, classified, real, correlated. Dismissed windows
@@ -711,7 +717,7 @@ an API key. In rough order of cost.
 ```bash
 pnpm install
 pnpm typecheck                  # strict TS across five packages
-pnpm test                       # 352 tests, a few seconds, no network
+pnpm test                       # 396 tests, a few seconds, no network
 bash scripts/demo.sh            # the whole pipeline end to end
 ```
 
@@ -1175,7 +1181,7 @@ pnpm eval --diagnosis                 # score the Phase 4 set
 
 bash scripts/build-fixture-repo.sh    # the repo correlation reads
 
-pnpm test                 # 352 tests, no network required
+pnpm test                 # 396 tests, no network required
 pnpm retention --dry-run  # what the retention policy would delete
 pnpm db:studio            # browse the database
 sqlite3 data/dev.db "SELECT error_signature, COUNT(*) FROM logs \
