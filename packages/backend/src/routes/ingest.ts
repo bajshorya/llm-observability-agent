@@ -73,6 +73,7 @@ import { db } from "../db/client";
 import { logs, type NewLogRow } from "../db/schema";
 import { env } from "../env";
 import { isIngestAuthorized } from "./auth";
+import { otlpLogsToEntries } from "./otlp";
 import { IdempotencyCache, isValidIdempotencyKey } from "./idempotency";
 
 /** How far ahead of this server's clock a timestamp may be. See the header. */
@@ -119,38 +120,15 @@ export function registerIngestRoute(app: FastifyInstance): void {
     if (!isIngestAuthorized(request.headers.authorization, env.INGEST_API_KEY)) {
       return reply.code(401).send({
         error: "unauthorized",
-        message: "POST /ingest requires Authorization: Bearer <INGEST_API_KEY>.",
+        message: "This endpoint requires Authorization: Bearer <INGEST_API_KEY>.",
       });
     }
   };
 
   const seen = new IdempotencyCache();
 
-  app.post("/ingest", { onRequest: requireKey }, async (request, reply) => {
-    const rawKey = request.headers["idempotency-key"];
-    const key = typeof rawKey === "string" ? rawKey.trim() : null;
-    if (key !== null && !isValidIdempotencyKey(key)) {
-      return reply.code(400).send({
-        error: "invalid_idempotency_key",
-        message: "Idempotency-Key must be 16-128 characters of letters, digits, '-' or '_'.",
-      });
-    }
-    if (key !== null) {
-      const previous = seen.get(key, Date.now());
-      if (previous) {
-        return reply.code(previous.status).header("idempotent-replay", "true").send(previous.body);
-      }
-    }
-
-    const envelope = envelopeSchema.safeParse(request.body);
-
-    if (!envelope.success) {
-      return reply.code(400).send({
-        error: "invalid_batch",
-        message: describeIssue(envelope.error),
-      });
-    }
-
+  /** Validates, sanitises and stores raw entries; shared by `/ingest` and OTLP `/v1/logs`. */
+  const storeEntries = async (entries: unknown[]): Promise<IngestResult> => {
     const latestAllowed = Date.now() + MAX_FUTURE_SKEW_MS;
     const rows: NewLogRow[] = [];
     const errors: IngestResult["errors"] = [];
@@ -160,7 +138,7 @@ export function registerIngestRoute(app: FastifyInstance): void {
      * should not cost us the other 499 — we take what is valid and report
      * precisely what was not.
      */
-    envelope.data.entries.forEach((raw, index) => {
+    entries.forEach((raw, index) => {
       const parsed = logEntrySchema.safeParse(raw);
 
       if (!parsed.success) {
@@ -205,16 +183,67 @@ export function registerIngestRoute(app: FastifyInstance): void {
       }
     }
 
-    const rejected = envelope.data.entries.length - rows.length;
-    const result: IngestResult = {
-      accepted: rows.length,
-      rejected,
-      errors,
-    };
+    const rejected = entries.length - rows.length;
+    return { accepted: rows.length, rejected, errors };
+  };
+
+  app.post("/ingest", { onRequest: requireKey }, async (request, reply) => {
+    const rawKey = request.headers["idempotency-key"];
+    const key = typeof rawKey === "string" ? rawKey.trim() : null;
+    if (key !== null && !isValidIdempotencyKey(key)) {
+      return reply.code(400).send({
+        error: "invalid_idempotency_key",
+        message: "Idempotency-Key must be 16-128 characters of letters, digits, '-' or '_'.",
+      });
+    }
+    if (key !== null) {
+      const previous = seen.get(key, Date.now());
+      if (previous) {
+        return reply.code(previous.status).header("idempotent-replay", "true").send(previous.body);
+      }
+    }
+
+    const envelope = envelopeSchema.safeParse(request.body);
+
+    if (!envelope.success) {
+      return reply.code(400).send({
+        error: "invalid_batch",
+        message: describeIssue(envelope.error),
+      });
+    }
+
+    const result = await storeEntries(envelope.data.entries);
 
     // 207 signals "some of this batch did not make it" without failing the whole call.
-    const status = rejected > 0 ? 207 : 202;
+    const status = result.rejected > 0 ? 207 : 202;
     if (key !== null) seen.set(key, { status, body: result }, Date.now());
     return reply.code(status).send(result);
+  });
+
+  /**
+   * OTLP/HTTP JSON logs, so any OpenTelemetry-instrumented service can ship
+   * here with no code change. Same key check and the same per-entry
+   * validation as `/ingest` (translation only, see otlp.ts). Replies in OTLP's
+   * own shape: `{}` on success, `partialSuccess` when entries were rejected.
+   * No idempotency cache: OTLP exporters do not send an Idempotency-Key.
+   */
+  app.post("/v1/logs", { onRequest: requireKey }, async (request, reply) => {
+    const entries = otlpLogsToEntries(request.body);
+    if (entries === null) {
+      return reply.code(400).send({
+        error: "invalid_otlp_request",
+        message: "Expected an OTLP/HTTP JSON body with a resourceLogs array (set the exporter protocol to http/json).",
+      });
+    }
+    if (entries.length === 0) return reply.code(200).send({});
+
+    const result = await storeEntries(entries);
+    if (result.rejected === 0) return reply.code(200).send({});
+    return reply.code(200).send({
+      partialSuccess: {
+        rejectedLogRecords: result.rejected,
+        errorMessage: result.errors.map((e) => `#${e.index} ${e.reason}`).join("; "),
+      },
+    });
   });
 }
