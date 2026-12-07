@@ -20,6 +20,7 @@
  *   GEMINI/NVIDIA/OPENROUTER key credentials, all optional
  *   OLLAMA_BASE_URL              local provider, no key needed
  *   TARGET_REPO_PATH             the repository Phase 3 correlates against
+ *   GITHUB_REPO, GITHUB_TOKEN    correlate against GitHub instead (owner/name)
  *   CORRELATION_DIFFS            include hunks in the correlation packet
  *   LOG/ROLLUP_RETENTION_DAYS    how long raw logs and rollups are kept
  *
@@ -132,6 +133,20 @@ const envSchema = z.object({
    * Point this at a real checkout to correlate against real history.
    */
   TARGET_REPO_PATH: z.string().default("./fixtures/orders-api"),
+  /**
+   * Correlate against a GitHub repository instead of a local checkout:
+   * `owner/name`. Used when set and no `--repo` is given. `GITHUB_TOKEN` is
+   * read-only (contents) and needed for private repos and for a usable rate
+   * limit. `GITHUB_API_URL` is for GitHub Enterprise.
+   */
+  GITHUB_REPO: optionalSecret.pipe(
+    z
+      .string()
+      .regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, "must look like owner/name")
+      .optional(),
+  ),
+  GITHUB_TOKEN: optionalSecret,
+  GITHUB_API_URL: optionalSecret.pipe(z.url().optional()),
 
   /**
    * Alerting. Both optional; with neither set, `pnpm alert` and `pnpm watch`
