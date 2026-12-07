@@ -21,6 +21,7 @@
  *
  *   202 Accepted   everything went in
  *   207 Multi-Status  some entries were rejected; the rest were stored
+ *   400 Bad Request   every entry was rejected (body still lists why)
  *
  * THE ONE DELIBERATE EXCEPTION TO "JUST PERSIST"
  * `normalizeErrorSignature` runs here, at write time, for warn/error/fatal
@@ -75,6 +76,7 @@ import { env } from "../env";
 import { isIngestAuthorized } from "./auth";
 import { otlpLogsToEntries } from "./otlp";
 import { IdempotencyCache, isValidIdempotencyKey } from "./idempotency";
+import { batchStatus } from "./batch-status";
 
 /** How far ahead of this server's clock a timestamp may be. See the header. */
 export const MAX_FUTURE_SKEW_MS = 5 * 60_000;
@@ -214,8 +216,8 @@ export function registerIngestRoute(app: FastifyInstance): void {
 
     const result = await storeEntries(envelope.data.entries);
 
-    // 207 signals "some of this batch did not make it" without failing the whole call.
-    const status = result.rejected > 0 ? 207 : 202;
+    // 207: some did not make it. 400: none did (a 2xx would hide a wholly bad batch).
+    const status = batchStatus(result.accepted, result.rejected);
     if (key !== null) seen.set(key, { status, body: result }, Date.now());
     return reply.code(status).send(result);
   });
