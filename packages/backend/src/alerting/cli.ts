@@ -58,8 +58,8 @@ async function main(): Promise<void> {
         console.log(`  ${target.channel.padEnd(8)} sent`);
       } catch (error) {
         failed += 1;
-        const inner = (error as { cause?: { code?: string; errors?: Array<{ code?: string }> } }).cause;
-        const cause = inner?.code ?? inner?.errors?.[0]?.code;
+        const inner = (error as { cause?: { code?: string; message?: string; errors?: Array<{ code?: string }> } }).cause;
+        const cause = inner?.code ?? inner?.errors?.[0]?.code ?? inner?.message;
         const why = error instanceof Error ? error.message : String(error);
         console.log(`  ${target.channel.padEnd(8)} FAILED: ${why}${cause ? ` (${cause})` : ""}`);
       }
