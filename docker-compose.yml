@@ -55,5 +55,19 @@ services:
     depends_on:
       backend: {condition: service_healthy}
 
+  # Sample data for a first look: `docker compose --profile demo up`.
+  # A one-shot that loads two hours of traffic and one incident, then exits.
+  # It refuses to run if the backend already has logs (scripts/seed-demo.sh).
+  seed:
+    <<: *common
+    profiles: ["demo"]
+    restart: "no"
+    command: ["bash", "scripts/seed-demo.sh"]
+    environment:
+      <<: *env
+      INGEST_URL: http://backend:4000/ingest
+    depends_on:
+      backend: {condition: service_healthy}
+
 volumes:
   obs-data:
