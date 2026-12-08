@@ -92,8 +92,7 @@ p { text-wrap: pretty; }
 .sitebar .ext:hover { color: var(--text); text-decoration: none; }
 @media (max-width: 760px) {
   .sitebar-inner { padding-right: 12px; }
-  .sitebar .brand { padding: 0 36px 0 16px; }
-  .sitebar .brand span { display: none; }
+  .sitebar .brand { padding: 0 30px 0 14px; font-size: 12.5px; }
   .sitebar .readonly, .sitebar .ext { display: none; }
   .sitebar .links { margin-left: 8px; gap: 0; overflow-x: auto; }
   .sitebar .links a { padding: 8px 8px; letter-spacing: 0.06em; }
@@ -338,3 +337,8 @@ details.minutes table { margin-top: 8px; }
 }
 .auto-refresh:hover { color: var(--text); }
 .auto-refresh:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* On a phone the data tables scroll inside themselves instead of widening the page. */
+@media (max-width: 720px) {
+  table.calls { display: block; max-width: 100%; overflow-x: auto; }
+}

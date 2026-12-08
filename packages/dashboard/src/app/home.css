@@ -186,7 +186,7 @@
 .bul b { color: var(--ink); }
 
 .showcase {
-  position: relative; padding: 44px 36px; min-height: 420px; display: grid; place-items: center;
+  position: relative; padding: 44px 36px; min-height: 420px; display: grid; grid-template-columns: minmax(0, 1fr); place-items: center;
   background:
     linear-gradient(rgba(110, 231, 200, 0.045) 1px, transparent 1px) 0 0 / 28px 28px,
     linear-gradient(90deg, rgba(110, 231, 200, 0.045) 1px, transparent 1px) 0 0 / 28px 28px,
@@ -195,7 +195,7 @@
   box-shadow: inset 0 0 0 6px #020506, inset 0 0 0 7px var(--hair);
 }
 .card {
-  width: 100%; max-width: 480px; background: #07100f; border: 1px solid var(--line); border-radius: 6px; padding: 18px 20px;
+  width: 100%; min-width: 0; max-width: 480px; background: #07100f; border: 1px solid var(--line); border-radius: 6px; padding: 18px 20px;
   box-shadow: 0 0 0 1px #020506, 0 24px 60px -24px rgba(0, 0, 0, 0.9), 0 0 50px -10px rgba(110, 231, 200, 0.14);
 }
 .card-h { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; font-size: 13px; }
