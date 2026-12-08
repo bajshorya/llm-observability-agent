@@ -88,7 +88,7 @@ export function createProvider(name: LlmProviderName = env.LLM_PROVIDER): LlmPro
         apiKey: requireKey(env.OPENROUTER_API_KEY, "OPENROUTER_API_KEY", name),
         headers: {
           "http-referer": "https://github.com/observability-agent",
-          "x-title": "Llobsergt",
+          "x-title": "LLOBSERGT",
         },
       });
 

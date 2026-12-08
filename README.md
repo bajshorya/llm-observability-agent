@@ -1,4 +1,4 @@
-# Llobsergt
+# LLOBSERGT
 
 *Said "lobsert", the G is silent: **LL**M + **OBSER**vability + a**GT** (agent).*
 
