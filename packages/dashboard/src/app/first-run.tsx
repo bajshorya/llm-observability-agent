@@ -104,7 +104,7 @@ export function LogsButNoAnomalies({ services, now }: { services: IngestService[
           ? `Detection compares each five-minute window with the hour before it, and needs at least ${detectionConfig.minBaselineMinutes} minutes of history per service before it will judge one. An anomaly appears here the first time a window departs from that baseline.`
           : "Detection has not run yet. It runs inside `pnpm watch` (or `docker compose up`), every 30 seconds; start it and the line counts above will fill in."}
       </p>
-      <p>Reload to refresh: this page does not poll once logs are flowing.</p>
+      <p>This page refreshes itself every 30 seconds while it is open.</p>
     </div>
   );
 }

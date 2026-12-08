@@ -43,6 +43,8 @@ import {
 } from "@/lib/queries";
 import { describeTrigger, formatAge, formatWindow, severityClass, tokens } from "@/lib/format";
 import { MetricChart, MinuteTable } from "../../charts";
+import { buildFixPrompt, hasPromptWorthy, type PromptInput } from "@/lib/fix-prompt";
+import { CopyPrompt } from "./copy-prompt";
 
 export const dynamic = "force-dynamic";
 
@@ -75,6 +77,30 @@ export default async function AnomalyPage({ params }: { params: Promise<{ id: st
   const window = { start: anomaly.windowStart, end: anomaly.windowEnd };
   const silentOnly = anomaly.triggers.every((trigger) => trigger.kind === "service_silent");
 
+  const promptInput: PromptInput = {
+    service: anomaly.service,
+    window: formatWindow(anomaly.windowStart, anomaly.windowEnd),
+    triggers: anomaly.triggers.map(describeTrigger),
+    verdict: {
+      realIncident: anomaly.isRealIncident,
+      severity: anomaly.severity,
+      summary: anomaly.summary,
+      area: anomaly.affectedArea,
+    },
+    commit: correlation && {
+      sha: correlation.suspectedCommitSha,
+      reasoning: correlation.reasoning,
+      files: correlation.implicatedFiles,
+    },
+    hypothesis: hypothesis && {
+      rootCause: hypothesis.rootCause,
+      suggestedFix: hypothesis.suggestedFix,
+      explainsTheFailure: hypothesis.explainsTheFailure,
+    },
+    modelAnalysis: calls.some((call) => call.provider !== "stub"),
+    url: null,
+  };
+
   return (
     <Shell active="anomalies">
       <Link href="/anomalies" className="back">← all anomalies</Link>
@@ -85,6 +111,7 @@ export default async function AnomalyPage({ params }: { params: Promise<{ id: st
           {formatWindow(anomaly.windowStart, anomaly.windowEnd)} · last fired {formatAge(anomaly.detectedAt)} ·{" "}
           <code className="mono">{anomaly.id.slice(0, 8)}</code>
         </p>
+        {hasPromptWorthy(promptInput) && <CopyPrompt text={buildFixPrompt(promptInput)} />}
       </header>
 
       {/* ---- Tier 1 --------------------------------------------------------- */}

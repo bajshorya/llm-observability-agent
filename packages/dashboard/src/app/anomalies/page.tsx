@@ -33,6 +33,7 @@ import { formatAge, formatWindow, severityClass } from "@/lib/format";
 import { getFunnel, getIngestStatus, getSeries, listAnomalies, listServices } from "@/lib/queries";
 import { NoDatabaseError } from "@/lib/db";
 import { Sparkline } from "../charts";
+import { AutoRefresh } from "../auto-refresh";
 import { LogsButNoAnomalies, NoDatabase, NoLogs } from "../first-run";
 
 export const dynamic = "force-dynamic";
@@ -98,6 +99,7 @@ export default async function TimelinePage({
   return (
     <Shell active="anomalies">
       {header}
+      <AutoRefresh />
 
       {funnel.anomalies > 0 && (
         <section className="funnel">
