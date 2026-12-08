@@ -20,6 +20,7 @@ export interface SendSnippets {
   curl: string;
   otlp: string;
   node: string;
+  python: string;
 }
 
 /**
@@ -49,5 +50,11 @@ const obs = createObsClient({
 obs.error("payment failed", { endpoint: "/checkout", statusCode: 502 });
 // pino: pino({}, obsPinoStream(obs))   winston: new ObsWinstonTransport(obs)`;
 
-  return { curl, otlp, node };
+  const python = `from obs_client import ObsClient, ObsLogHandler
+import logging
+
+obs = ObsClient("${base}/ingest", service="my-app"${options.hasKey ? ', api_key=os.environ["INGEST_API_KEY"]' : ""})
+logging.getLogger().addHandler(ObsLogHandler(obs))   # info and above, with tracebacks`;
+
+  return { curl, otlp, node, python };
 }

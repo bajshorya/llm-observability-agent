@@ -107,6 +107,10 @@ export default function Configuration() {
             <tr><td><code>pnpm watch --llm --budget 15</code></td><td>Judges, matches commits and diagnoses, at most 15 model requests per UTC day.</td></tr>
             <tr><td><code>pnpm watch --once</code></td><td>One tick, then exit.</td></tr>
             <tr><td><code>pnpm detect</code></td><td>Roll up and run the detectors once. Free.</td></tr>
+            <tr><td><code>pnpm checkup</code></td><td>What is working and what to fix. Read-only; <code>--check-llm</code> also proves the AI key with one tiny request; <code>--json</code> for scripts.</td></tr>
+            <tr><td><code>pnpm onboard</code></td><td>Questions in, <code>.env</code> out. Keeps the lines you already have; secrets are typed hidden.</td></tr>
+            <tr><td><code>pnpm demo</code></td><td>Load sample traffic and one incident into a running, empty instance.</td></tr>
+            <tr><td><code>pnpm alert --test</code></td><td>Send a marked test message to every configured channel.</td></tr>
             <tr><td><code>pnpm alert --dry-run</code></td><td>Show what would be sent. Sends and records nothing.</td></tr>
             <tr><td><code>pnpm retention --dry-run</code></td><td>Show what retention would delete.</td></tr>
             <tr><td><code>pnpm audit --prod</code></td><td>Check production dependencies for known vulnerabilities.</td></tr>

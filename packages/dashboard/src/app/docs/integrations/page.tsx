@@ -106,6 +106,29 @@ const logger = winston.createLogger({
         metadata. Call <code>obs.close()</code> on shutdown.
       </p>
 
+      <h2 id="python">Python</h2>
+      <p>
+        <code>packages/client-python</code> is a standard-library-only client (Python 3.8+) with the same rules
+        as the Node one: it never raises into your code, batches and retries with an idempotency key, and drops
+        the oldest entries if its queue fills. If you already use <code>logging</code>, add one handler:
+      </p>
+      <Code title="app.py">{`import logging, os
+from obs_client import ObsClient, ObsLogHandler
+
+obs = ObsClient("http://localhost:4000/ingest", service="orders-api",
+                api_key=os.environ.get("INGEST_API_KEY"))
+logging.getLogger().addHandler(ObsLogHandler(obs))   # info and above; exceptions carry their traceback
+
+logging.getLogger("checkout").error("Payment declined")
+obs.request("POST", "/checkout", 502, 183.0)          # or one line per HTTP request, by hand`}</Code>
+      <Callout kind="warn">
+        <p>
+          <strong>Not on PyPI yet.</strong> Add <code>packages/client-python</code> to your path, or copy the{" "}
+          <code>obs_client</code> folder. Like the Node client it has no disk spool, so call{" "}
+          <code>obs.close()</code> on shutdown (it also runs at interpreter exit).
+        </p>
+      </Callout>
+
       <h2 id="deploys">Deploy markers</h2>
       <p>One step at the end of a deploy job records which commit went live:</p>
       <Code title=".github/workflows/deploy.yml">{DEPLOY_STEP}</Code>

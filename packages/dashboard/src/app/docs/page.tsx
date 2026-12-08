@@ -28,11 +28,23 @@ docker compose up`}</Code>
         seconds, and the <strong>dashboard</strong> (<code>localhost:3000</code>). Open the dashboard. Until
         a log arrives, the home page says it is waiting for your first one.
       </p>
+      <p>
+        Want a guided setup instead of editing <code>.env</code> by hand? Run <code>pnpm onboard</code>: it asks
+        which AI to use, where alerts go and which repository to match, then writes the file without touching
+        the lines you already have. Keys are typed hidden and never printed back.
+      </p>
       <p>Without Docker, run the same three in separate terminals:</p>
       <Code title="terminal">{`pnpm install
 pnpm backend      # receives logs, localhost:4000
 pnpm watch        # detection and alerts, every 30 seconds
 pnpm dashboard    # localhost:3000`}</Code>
+
+      <p>
+        At any point, <code>pnpm checkup</code> reads your install and says what is working and what to fix:
+        whether the backend answers, whether logs are arriving, which AI and alert channels are set, and
+        whether you have left it exposed. It changes nothing and exits non-zero if something would stop it
+        working.
+      </p>
 
       <h2 id="first-log">2. Send a log</h2>
       <Code title="terminal">{String.raw`NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -53,6 +65,11 @@ curl -X POST localhost:4000/ingest \
       </p>
 
       <h2 id="demo">3. Watch it catch a problem, with fake traffic</h2>
+      <p>
+        The quickest way: <code>pnpm demo</code> (with Docker: <code>docker compose --profile demo up</code>)
+        loads two hours of traffic and one incident into a running instance. It refuses to run if the backend already has logs, so it cannot pollute a real install.
+        The same thing by hand:
+      </p>
       <p>
         A single log will not trip anything: detection compares recent minutes with the hour before them. To
         see it work end to end, generate realistic traffic with a built-in incident. From a checkout:

@@ -91,7 +91,7 @@ The details are under [Evals](#evals).
 | **Data** | schema migrations on open (`user_version`), WAL, retention (14 d logs, 90 d rollups), late logs re-aggregated |
 | **Alerts** | only real incidents, injection suspicions and silence; Slack mrkdwn escaped, unfurls off; retries capped; never carries a fix |
 | **Supply chain** | `pnpm audit` clean for production dependencies, frozen lockfile in CI |
-| **CI** | typecheck, 408 tests, dashboard build, and an end-to-end offline demo on every push |
+| **CI** | typecheck, 441 tests, dashboard build, and an end-to-end offline demo on every push |
 
 The full list, including what is **not** solved, is in
 [Security model](#security-model) and [Running it in production](#running-it-in-production).
@@ -151,6 +151,7 @@ The rest of this section is the same thing done by hand.
 ```bash
 pnpm install
 cp .env.example .env          # defaults work as-is for local development
+                              # (or `pnpm onboard`: a few questions, and it writes .env for you)
                               # the database is created and migrated on first use
 
 pnpm backend                  # terminal 1 — ingestion API on :4000
@@ -204,7 +205,7 @@ Statistics only. No LLM, no API key, no cost.
 pnpm detect                 # roll up, then run the detectors once
 pnpm detect --watch 30      # repeat every 30s
 pnpm detect --rollup-only   # just recompute aggregates
-pnpm test                   # 408 tests; the detector and stats ones need no database
+pnpm test                   # 441 tests; the detector and stats ones need no database
 ```
 
 A firing window looks like this:
@@ -464,6 +465,7 @@ a second signal exits at once.
 ### Alerting — only what Tier 2 judged real, plus silence
 
 ```bash
+pnpm alert --test                   # send a marked test message to every configured channel
 pnpm alert --dry-run                # what would be sent; sends and records nothing
 pnpm alert                          # send what is due (watch does this every tick)
 ```
@@ -512,6 +514,29 @@ read, so a silence-only anomaly is never classified — it alerts from Tier 1.
 Once a service is silent, the other three detectors skip it: its last five
 minutes of data will never change, and re-judging them kept a dead service's
 incident "firing" on every run.
+
+### Is it working? `pnpm checkup`, `pnpm onboard`, `pnpm demo`
+
+```bash
+pnpm onboard      # a few questions, then a working .env (existing lines are kept; secrets are typed hidden)
+pnpm checkup      # what works and what to fix: backend, logs arriving, AI key, alerts, exposure. Read-only.
+pnpm demo         # load sample traffic and one incident into a running, empty instance
+                  # (docker compose --profile demo up does the same; it refuses if logs already exist)
+```
+
+### Python — `packages/client-python`
+
+Standard library only, Python 3.8+, with the same rules as the Node client: it never
+raises into your code, batches and retries with an idempotency key, and drops the
+oldest entries if its queue fills. Not on PyPI yet.
+
+```python
+import logging
+from obs_client import ObsClient, ObsLogHandler
+
+obs = ObsClient("http://localhost:4000/ingest", service="orders-api")
+logging.getLogger().addHandler(ObsLogHandler(obs))   # info and above, exceptions with tracebacks
+```
 
 ### `@obs/client` — sending logs from a real service
 
@@ -734,7 +759,7 @@ an API key. In rough order of cost.
 ```bash
 pnpm install
 pnpm typecheck                  # strict TS across five packages
-pnpm test                       # 408 tests, a few seconds, no network
+pnpm test                       # 441 tests, a few seconds, no network
 bash scripts/demo.sh            # the whole pipeline end to end
 ```
 
@@ -1080,6 +1105,7 @@ packages/
                and the golden-set evals (src/eval).
   generator/   Synthetic traffic with on-command anomaly injection.
   client/      @obs/client — a batching log shipper and request middleware
+  client-python/  obs_client — the same for Python, standard library only
                for real services.
 
 scripts/       capture-cases.sh rebuilds the golden set from real runs.
@@ -1199,7 +1225,7 @@ pnpm eval --diagnosis                 # score the Phase 4 set
 
 bash scripts/build-fixture-repo.sh    # the repo correlation reads
 
-pnpm test                 # 408 tests, no network required
+pnpm test                 # 441 tests, no network required
 pnpm retention --dry-run  # what the retention policy would delete
 pnpm db:studio            # browse the database
 sqlite3 data/dev.db "SELECT error_signature, COUNT(*) FROM logs \

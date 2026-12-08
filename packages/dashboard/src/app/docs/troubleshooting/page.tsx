@@ -9,6 +9,13 @@ export default function Troubleshooting() {
       <p>
         The things that actually go wrong, with the cause and the fix. Find the symptom, not the component.
       </p>
+      <Callout>
+        <p>
+          Start with <code>pnpm checkup</code>. It checks the backend, the database, whether logs are arriving,
+          the AI key, the alert channels and your exposure, and prints the fix beside each problem. Most of this
+          page is what it already tells you.
+        </p>
+      </Callout>
 
       <h2 id="dashboard">The dashboard</h2>
 

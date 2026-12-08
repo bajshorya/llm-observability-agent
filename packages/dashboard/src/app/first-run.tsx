@@ -48,6 +48,14 @@ function Snippets({ now }: { now: Date }) {
           workspace, or send with curl or OpenTelemetry.
         </p>
       </details>
+      <details>
+        <summary>Python: the logging module</summary>
+        <pre>{snippets.python}</pre>
+        <p>
+          Not on PyPI yet: add <code className="mono">packages/client-python</code> from this repository to
+          your path.
+        </p>
+      </details>
     </>
   );
 }
@@ -64,9 +72,7 @@ export function NoLogs({ now }: { now: Date }) {
       <Snippets now={now} />
       <details>
         <summary>Just want to see it work?</summary>
-        <pre>{`pnpm generate backfill --minutes 120
-pnpm generate inject --scenario new-error --minutes 5
-pnpm watch --once --classify`}</pre>
+        <pre>{`pnpm demo`}</pre>
       </details>
     </div>
   );

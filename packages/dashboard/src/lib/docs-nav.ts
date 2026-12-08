@@ -21,7 +21,7 @@ export interface DocEntry {
 export const DOCS: DocEntry[] = [
   { slug: "quickstart", group: "Start", title: "Quickstart", summary: "From a fresh clone to your first log on the dashboard, in about ten minutes." },
   { slug: "sending-logs", group: "Send data", title: "The log API", summary: "What to POST, what is accepted, what is refused, and what each status code means." },
-  { slug: "integrations", group: "Send data", title: "Integrations", summary: "OpenTelemetry, the Node client, pino, winston, and deploy markers." },
+  { slug: "integrations", group: "Send data", title: "Integrations", summary: "OpenTelemetry, the Node and Python clients, pino, winston, and deploy markers." },
   { slug: "how-it-works", group: "Understand it", title: "How detection works", summary: "The three stages, the exact thresholds, and what each stage can and cannot see." },
   { slug: "ai-providers", group: "Understand it", title: "AI providers and budget", summary: "Choosing a model, keeping the key yours, and capping what it can spend." },
   { slug: "commits", group: "Understand it", title: "Commits and deploys", summary: "How an incident is matched to a commit, from a local checkout or from GitHub." },

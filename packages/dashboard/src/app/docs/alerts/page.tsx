@@ -53,7 +53,9 @@ export default function Alerts() {
       </div>
       <Callout>
         <p>
-          Preview without sending: <code>pnpm alert --dry-run</code> prints what is due and records nothing.{" "}
+          Prove a channel works before you need it: <code>pnpm alert --test</code> sends a clearly marked test
+          message to every configured channel, records nothing, and exits non-zero (with the network error) if
+          one fails. Preview what is due without sending: <code>pnpm alert --dry-run</code>.{" "}
           <code>pnpm watch</code> sends alerts itself on every tick.
         </p>
       </Callout>
