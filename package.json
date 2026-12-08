@@ -25,7 +25,8 @@
     "db:studio": "pnpm --filter @obs/backend db:studio",
     "typecheck": "pnpm -r exec tsc --noEmit",
     "retention": "pnpm --filter @obs/backend retention",
-    "mcp": "pnpm --filter @obs/mcp start"
+    "mcp": "pnpm --filter @obs/mcp start",
+    "checkup": "pnpm --filter @obs/backend checkup"
   },
   "devDependencies": {
     "@types/node": "^26.1.2",

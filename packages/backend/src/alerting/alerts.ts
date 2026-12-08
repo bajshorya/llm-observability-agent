@@ -128,6 +128,29 @@ export interface AlertMessage {
   url: string;
 }
 
+/**
+ * The message `pnpm alert --test` sends. It is built to be obviously a test, to
+ * exercise the same escaping and signing as a real alert, and to carry no
+ * incident details, so it is safe to send before anything has happened.
+ */
+export function buildTestMessage(dashboardUrl: string, now: Date): AlertMessage {
+  const url = dashboardUrl.replace(/\/$/, "");
+  return {
+    reason: "incident",
+    anomalyId: "test",
+    service: "test",
+    severity: null,
+    title: "Test alert",
+    text: [
+      "*Test alert*",
+      `Sent by \`pnpm alert --test\` at ${now.toISOString()}.`,
+      "If you can read this, this channel is set up. Real alerts look like this one, with the service, the verdict and a link.",
+      url,
+    ].join("\n"),
+    url,
+  };
+}
+
 const iso = (date: Date) => `${date.toISOString().replace("T", " ").slice(0, 16)}Z`;
 
 export function buildAlertMessage(

@@ -11,7 +11,8 @@
 import "../close-pipe";
 import { parseArgs } from "node:util";
 import { env } from "../env";
-import { configuredTargets, sendPendingAlerts } from "./notify";
+import { buildTestMessage } from "./alerts";
+import { configuredTargets, deliver, sendPendingAlerts } from "./notify";
 
 const USAGE = `
 Send due alerts: real incidents at or above ALERT_MIN_SEVERITY (${env.ALERT_MIN_SEVERITY}),
@@ -22,16 +23,20 @@ Usage:
   pnpm alert [options]
 
 Options:
+  --test             Send a clearly-marked test message to every configured channel,
+                     to prove the webhook or email works. Records nothing.
   --dry-run          Print what would be sent; send and record nothing
   --max-age <min>    Only consider anomalies detected this recently (default 360)
   -h, --help         Show this message
 
-Channels: SLACK_WEBHOOK_URL, ALERT_WEBHOOK_URL. With neither, alerts print here.
+Channels: SLACK_WEBHOOK_URL, DISCORD_WEBHOOK_URL, ALERT_WEBHOOK_URL, or Resend email
+(RESEND_API_KEY, EMAIL_FROM, EMAIL_TO). With none, alerts print here.
 `.trim();
 
 async function main(): Promise<void> {
   const { values } = parseArgs({
     options: {
+      test: { type: "boolean" },
       "dry-run": { type: "boolean" },
       "max-age": { type: "string" },
       help: { type: "boolean", short: "h" },
@@ -40,6 +45,28 @@ async function main(): Promise<void> {
 
   if (values.help) {
     console.log(USAGE);
+    return;
+  }
+
+  if (values.test) {
+    const targets = configuredTargets();
+    const message = buildTestMessage(env.DASHBOARD_URL, new Date());
+    let failed = 0;
+    for (const target of targets) {
+      try {
+        await deliver(target, message);
+        console.log(`  ${target.channel.padEnd(8)} sent`);
+      } catch (error) {
+        failed += 1;
+        const cause = (error as { cause?: { code?: string } }).cause?.code;
+        const why = error instanceof Error ? error.message : String(error);
+        console.log(`  ${target.channel.padEnd(8)} FAILED: ${why}${cause ? ` (${cause})` : ""}`);
+      }
+    }
+    if (targets.every((target) => target.channel === "console")) {
+      console.log("\nNo channel is configured, so the test only printed here. Set SLACK_WEBHOOK_URL (or another) in .env.");
+    }
+    if (failed > 0) process.exitCode = 1;
     return;
   }
 

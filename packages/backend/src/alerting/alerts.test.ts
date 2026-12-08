@@ -12,6 +12,7 @@ import type { AnomalyTrigger } from "@obs/shared";
 import {
   alertReasonsFor,
   buildAlertMessage,
+  buildTestMessage,
   MAX_ALERT_ATTEMPTS,
   shouldAttempt,
   escapeSlack,
@@ -20,6 +21,7 @@ import {
   toDiscordPayload,
   toEmailRequest,
   toSlackPayload,
+  toWebhookPayload,
   type AlertableAnomaly,
 } from "./alerts";
 
@@ -81,6 +83,23 @@ describe("alertReasonsFor", () => {
   it("gives both reasons when an incident is followed by silence", () => {
     const crashed = { ...base, triggers: [spike, silent], severity: "critical" as const, isRealIncident: true };
     expect(alertReasonsFor(crashed, policy)).toEqual(["incident", "silence"]);
+  });
+});
+
+describe("buildTestMessage", () => {
+  it("is plainly a test, carries no incident and links to the dashboard", () => {
+    const message = buildTestMessage("http://localhost:3000/", new Date("2026-12-08T12:00:00Z"));
+    expect(message.title).toBe("Test alert");
+    expect(message.anomalyId).toBe("test");
+    expect(message.text).toContain("pnpm alert --test");
+    expect(message.text).toContain("2026-12-08T12:00:00.000Z");
+    expect(message.url).toBe("http://localhost:3000");
+  });
+
+  it("goes through the same channel formatting as a real alert", () => {
+    const message = buildTestMessage("http://localhost:3000", new Date());
+    expect(toSlackPayload(message).text).toContain("Test alert");
+    expect(toWebhookPayload(message).title).toBe("Test alert");
   });
 });
 

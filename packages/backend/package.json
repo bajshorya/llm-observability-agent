@@ -17,7 +17,8 @@
     "test:watch": "vitest",
     "db:push": "drizzle-kit push",
     "db:studio": "drizzle-kit studio",
-    "retention": "tsx src/db/prune-cli.ts"
+    "retention": "tsx src/db/prune-cli.ts",
+    "checkup": "tsx src/checkup/cli.ts"
   },
   "dependencies": {
     "@obs/shared": "workspace:^",
