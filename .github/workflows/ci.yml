@@ -41,6 +41,9 @@ jobs:
       - name: Test
         run: pnpm test
 
+      - name: Test the Python client
+        run: python3 -m unittest discover -s packages/client-python/tests
+
       - name: Build the dashboard
         run: pnpm dashboard:build
 
