@@ -124,13 +124,13 @@ function SpotPanel() {
           <p className="n">and at least 2 errors a minute</p>
         </div>
       </div>
-      <svg className="spark" viewBox="0 0 400 90" role="img" aria-label="Error rate stays flat, then jumps sharply in the last minutes.">
+      <svg className="hspark" viewBox="0 0 400 90" role="img" aria-label="Error rate stays flat, then jumps sharply in the last minutes.">
         <rect x="0" y="50" width="400" height="20" className="band" />
         <polyline points={base} className="line base" pathLength={1} />
         <polyline points="280,62 296,60 306,22 322,10 340,8 360,12 400,9" className="line hot" pathLength={1} />
         <line x1="296" y1="0" x2="296" y2="90" className="mark" />
       </svg>
-      <p className="axis"><span>last hour</span><span>now</span></p>
+      <p className="haxis"><span>last hour</span><span>now</span></p>
     </div>
   );
 }
@@ -382,11 +382,11 @@ export default async function Home() {
             <li>
               <h3>Run it</h3>
               <p>You need Docker, or Node 24 and pnpm. This starts the backend, the detection loop and the dashboard.</p>
-              <pre className="code">{`git clone ${REPO_URL}
+              <pre className="hcode">{`git clone ${REPO_URL}
 cd llm-observability-agent
 cp .env.example .env
 docker compose up`}</pre>
-              <p className="note">The backend listens on localhost:4000 and the dashboard on localhost:3000. Before you expose either, set <code>INGEST_API_KEY</code> and <code>DASHBOARD_PASSWORD</code> in <code>.env</code> and put HTTPS in front.</p>
+              <p className="hnote">The backend listens on localhost:4000 and the dashboard on localhost:3000. Before you expose either, set <code>INGEST_API_KEY</code> and <code>DASHBOARD_PASSWORD</code> in <code>.env</code> and put HTTPS in front.</p>
             </li>
             <li>
               <h3>Send it your logs</h3>
@@ -398,16 +398,16 @@ docker compose up`}</pre>
                 <label htmlFor="t-node">Node.js</label>
                 <input type="radio" name="send" id="t-curl" />
                 <label htmlFor="t-curl">Any language</label>
-                <div className="panel p-otel"><pre className="code">{snippets.otlp}</pre></div>
-                <div className="panel p-node"><pre className="code">{snippets.node}</pre></div>
-                <div className="panel p-curl"><pre className="code">{snippets.curl}</pre></div>
+                <div className="panel p-otel"><pre className="hcode">{snippets.otlp}</pre></div>
+                <div className="panel p-node"><pre className="hcode">{snippets.node}</pre></div>
+                <div className="panel p-curl"><pre className="hcode">{snippets.curl}</pre></div>
               </div>
-              <p className="note">The Node client is not on npm yet, so use it from this repository, or send with OpenTelemetry or plain HTTP. Once a log arrives, the strip under the headline fills in.</p>
+              <p className="hnote">The Node client is not on npm yet, so use it from this repository, or send with OpenTelemetry or plain HTTP. Once a log arrives, the strip under the headline fills in.</p>
             </li>
             <li>
               <h3>Turn on the AI (optional)</h3>
               <p>Without it you still get detection and the dashboard. With it, flagged windows get judged.</p>
-              <pre className="code">{`# in .env
+              <pre className="hcode">{`# in .env
 LLM_PROVIDER=gemini
 GEMINI_API_KEY=your-key
 WATCH_ARGS="--llm --budget 15"
@@ -486,7 +486,7 @@ docker compose up -d`}</pre>
       <section className="finale">
         <div className="inner">
           <h2 className="disp">Run it on your machine today</h2>
-          <pre className="code">docker compose up</pre>
+          <pre className="hcode">docker compose up</pre>
           <div className="cta">
             <a className="btn primary" href="#connect">Get started</a>
             <Link className="btn" href="/docs">Read the docs</Link>
