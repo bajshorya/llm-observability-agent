@@ -26,7 +26,9 @@
     "typecheck": "pnpm -r exec tsc --noEmit",
     "retention": "pnpm --filter @obs/backend retention",
     "mcp": "pnpm --filter @obs/mcp start",
-    "checkup": "pnpm --filter @obs/backend checkup"
+    "checkup": "pnpm --filter @obs/backend checkup",
+    "onboard": "pnpm --filter @obs/backend onboard",
+    "demo": "bash scripts/seed-demo.sh"
   },
   "devDependencies": {
     "@types/node": "^26.1.2",

@@ -74,7 +74,7 @@ export function evaluate(f: Facts): Check[] {
           title: "Configuration file",
           status: "warn",
           detail: "no .env, so every setting is at its default",
-          fix: "Run `pnpm setup`, or `cp .env.example .env`.",
+          fix: "Run `pnpm onboard`, or `cp .env.example .env`.",
         },
   );
 

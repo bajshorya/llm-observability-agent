@@ -18,7 +18,8 @@
     "db:push": "drizzle-kit push",
     "db:studio": "drizzle-kit studio",
     "retention": "tsx src/db/prune-cli.ts",
-    "checkup": "tsx src/checkup/cli.ts"
+    "checkup": "tsx src/checkup/cli.ts",
+    "onboard": "tsx src/onboard/cli.ts"
   },
   "dependencies": {
     "@obs/shared": "workspace:^",
