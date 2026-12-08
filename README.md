@@ -1,6 +1,8 @@
-# LLM-Powered Observability Agent
+# Llobsergt
 
-Watches your services' logs, decides which anomalies are real incidents, names
+*Said "lobsert", the G is silent: **LL**M + **OBSER**vability + a**GT** (agent).*
+
+An LLM-powered observability agent. It watches your services' logs, decides which anomalies are real incidents, names
 the commit that caused them (or says none did), and proposes a fix for a
 human to review. Every conclusion carries the exact evidence the model was
 shown.

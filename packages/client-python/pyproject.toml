@@ -3,7 +3,7 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-# The name is a placeholder until the product has one; nothing is published.
+# Distribution name is a placeholder; nothing is published yet.
 name = "obs-client"
 version = "0.1.0"
 description = "Send a Python app's logs to the observability agent. Standard library only."
