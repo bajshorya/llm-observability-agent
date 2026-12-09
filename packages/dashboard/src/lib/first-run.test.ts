@@ -30,6 +30,18 @@ describe("sendSnippets", () => {
     expect(closed.node).toContain("apiKey: process.env.INGEST_API_KEY");
   });
 
+  it("imports os whenever the Python snippet reads os.environ", () => {
+    const open = sendSnippets({ now, hasKey: false });
+    expect(open.python).not.toContain("os.environ");
+    expect(open.python).not.toContain("import os");
+
+    const closed = sendSnippets({ now, hasKey: true });
+    expect(closed.python).toContain('os.environ["INGEST_API_KEY"]');
+    // Pasted as-is, the snippet must run: the import comes before the use.
+    expect(closed.python.indexOf("import os")).toBeGreaterThanOrEqual(0);
+    expect(closed.python.indexOf("import os")).toBeLessThan(closed.python.indexOf("os.environ"));
+  });
+
   it("follows a custom backend url and strips a trailing slash", () => {
     const { curl, otlp, node } = sendSnippets({ now, hasKey: false, backendUrl: "https://obs.example.com/" });
     expect(curl).toContain("https://obs.example.com/ingest");

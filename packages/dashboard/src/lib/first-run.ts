@@ -51,7 +51,7 @@ obs.error("payment failed", { endpoint: "/checkout", statusCode: 502 });
 // pino: pino({}, obsPinoStream(obs))   winston: new ObsWinstonTransport(obs)`;
 
   const python = `from obs_client import ObsClient, ObsLogHandler
-import logging
+import logging${options.hasKey ? "\nimport os" : ""}
 
 obs = ObsClient("${base}/ingest", service="my-app"${options.hasKey ? ', api_key=os.environ["INGEST_API_KEY"]' : ""})
 logging.getLogger().addHandler(ObsLogHandler(obs))   # info and above, with tracebacks`;

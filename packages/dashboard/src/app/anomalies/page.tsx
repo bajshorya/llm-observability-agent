@@ -132,7 +132,7 @@ export default async function TimelinePage({
       )}
 
       {funnel.anomalies > 0 && (
-        <form className="filters" method="get" action="/">
+        <form className="filters" method="get" action="/anomalies">
           <label>
             <span>Service</span>
             <select name="service" defaultValue={filters.service ?? ""}>
