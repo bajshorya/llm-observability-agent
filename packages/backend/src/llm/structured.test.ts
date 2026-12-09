@@ -43,6 +43,7 @@ import { classificationSchema } from "@obs/shared";
 import { llmConfig } from "./config";
 import { extractJsonObject, parseJsonObject } from "./json";
 import { createStubProvider } from "./providers/stub";
+import { requestsForCall } from "../watch/budget";
 import { generateStructured, LlmStructuredError, type LlmCallRecord } from "./structured";
 import { LlmProviderError, type LlmCompletion, type LlmProvider, type LlmRequest } from "./types";
 
@@ -200,7 +201,8 @@ describe("generateStructured", () => {
     // The failed call is still recorded — it cost tokens.
     expect(records).toHaveLength(1);
     expect(records[0]?.succeeded).toBe(false);
-    expect(records[0]?.repairAttempts).toBe(attempts);
+    // Every request after the first was a repair; the first was not.
+    expect(records[0]?.repairAttempts).toBe(attempts - 1);
   });
 
   it("sums token usage across every attempt", async () => {
@@ -223,6 +225,31 @@ describe("generateStructured", () => {
     expect(provider.requests).toHaveLength(1);
     expect(records[0]?.succeeded).toBe(false);
     expect(records[0]?.repairAttempts).toBe(0);
+  });
+
+  /**
+   * The budget charges `requestsForCall(repairAttempts)` per row. It must equal
+   * the provider calls actually made, or watch over- or under-spends its cap.
+   */
+  describe("the recorded repair count charges exactly the requests made", () => {
+    const exhausted = Array.from({ length: llmConfig.maxRepairAttempts + 1 }, () => "still not json");
+    const cases: Array<[string, (string | Error)[]]> = [
+      ["first-try success", [VALID_RESPONSE]],
+      ["success after a repair", ["not json", VALID_RESPONSE]],
+      ["transport failure first", [new LlmProviderError("HTTP 401", "fake", 401)]],
+      ["transport failure after a repair", ["not json", new LlmProviderError("HTTP 503", "fake", 503)]],
+      ["every attempt unusable", exhausted],
+    ];
+
+    for (const [name, responses] of cases) {
+      it(name, async () => {
+        const provider = fakeProvider(responses);
+        const { sink, records } = collectCalls();
+        await run(provider, sink).catch(() => undefined);
+        expect(records).toHaveLength(1);
+        expect(requestsForCall(records[0]?.repairAttempts ?? -1)).toBe(provider.requests.length);
+      });
+    }
   });
 });
 

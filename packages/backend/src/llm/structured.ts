@@ -40,7 +40,9 @@
  *
  * WHAT GETS RECORDED
  * One row per invocation whatever the outcome, with tokens summed across every
- * attempt, total wall-clock latency, the repair count, and success. Failures
+ * attempt, total wall-clock latency, the repair count, and success. The repair
+ * count is always requests made minus one, so `1 + repairAttempts` (the budget's
+ * charge, watch/budget.ts) is exactly the number of provider calls. Failures
  * are recorded too — a call that burned tokens over three attempts and produced
  * nothing still spent quota, and a table that logged only successes would hide
  * exactly the spend worth knowing about.
@@ -145,6 +147,7 @@ export async function generateStructured<T>(
 
   let user = options.user;
   let failures = 0;
+  let requests = 0;
   let lastProblem = "unknown";
 
   const finish = async (succeeded: boolean): Promise<LlmCallStats> => {
@@ -155,7 +158,10 @@ export async function generateStructured<T>(
       inputTokens: sumTokens(inputTokens),
       outputTokens: sumTokens(outputTokens),
       latencyMs: Date.now() - startedAt,
-      repairAttempts: failures,
+      // Requests made minus the first. Not `failures`: when every attempt is
+      // unusable, failures equals requests, and budget.ts's `1 + repairAttempts`
+      // would charge a request that never happened.
+      repairAttempts: Math.max(0, requests - 1),
       succeeded,
     };
     await onCall?.({ ...stats, anomalyId });
@@ -166,6 +172,7 @@ export async function generateStructured<T>(
   for (let attempt = 0; attempt <= config.maxRepairAttempts; attempt += 1) {
     let completion;
 
+    requests += 1;
     try {
       completion = await provider.complete({
         system,
