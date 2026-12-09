@@ -112,6 +112,7 @@ function reportService(result: ServiceDetectionResult): void {
  * cost of the expensive one an explicit choice.
  */
 async function runClassification(): Promise<void> {
+  // instance-wide: `--classify` follows detection, which covers every project.
   const result = await classifyAnomalies();
 
   if (result.outcomes.length === 0) return;
@@ -140,6 +141,7 @@ interface RunOptions {
 
 async function runOnce({ rollupOnly, detectOnly, classify }: RunOptions): Promise<void> {
   if (!detectOnly) {
+    // instance-wide: rollup and detection run per (project, service) over every project.
     const rollup = await runRollup();
     if (rollup.logsRead === 0) {
       console.log("Rollup: nothing new to aggregate");

@@ -62,6 +62,13 @@ const id = () =>
     .primaryKey()
     .$defaultFn(() => randomUUID());
 
+/**
+ * The project a row belongs to (migration 5). Deliberately NO default here,
+ * although the column has one in SQL: an insert that forgets its project must
+ * fail to compile rather than land in project 1. See @obs/shared scope.ts.
+ */
+const projectId = () => integer("project_id").notNull();
+
 const createdAt = () =>
   integer("created_at", { mode: "timestamp_ms" })
     .notNull()
@@ -71,6 +78,7 @@ export const logs = sqliteTable(
   "logs",
   {
     id: id(),
+    projectId: projectId(),
     timestamp: integer("timestamp", { mode: "timestamp_ms" }).notNull(),
     service: text("service").notNull(),
     level: text("level").$type<LogLevel>().notNull(),
@@ -87,8 +95,8 @@ export const logs = sqliteTable(
   },
   (t) => [
     // Every detection query is time-windowed per service.
-    index("logs_service_timestamp_idx").on(t.service, t.timestamp),
-    index("logs_signature_idx").on(t.service, t.errorSignature),
+    index("logs_project_service_ts_idx").on(t.projectId, t.service, t.timestamp),
+    index("logs_project_signature_idx").on(t.projectId, t.service, t.errorSignature),
   ],
 );
 
@@ -100,6 +108,7 @@ export const metricsRollup = sqliteTable(
   "metrics_rollup",
   {
     id: id(),
+    projectId: projectId(),
     bucketStart: integer("bucket_start", { mode: "timestamp_ms" }).notNull(),
     service: text("service").notNull(),
     endpoint: text("endpoint").notNull().default(""),
@@ -111,7 +120,7 @@ export const metricsRollup = sqliteTable(
   },
   (t) => [
     // One row per service/endpoint/minute — makes the worker idempotent.
-    uniqueIndex("metrics_rollup_bucket_idx").on(t.service, t.endpoint, t.bucketStart),
+    uniqueIndex("metrics_rollup_project_bucket_idx").on(t.projectId, t.service, t.endpoint, t.bucketStart),
   ],
 );
 
@@ -119,6 +128,7 @@ export const anomalies = sqliteTable(
   "anomalies",
   {
     id: id(),
+    projectId: projectId(),
     /**
      * When Tier 1 LAST fired on this anomaly, not when it first did: the
      * engine refreshes it on every merge, which is what keeps an ongoing
@@ -158,13 +168,14 @@ export const anomalies = sqliteTable(
     status: text("status").$type<AnomalyStatus>().notNull().default("open"),
     createdAt: createdAt(),
   },
-  (t) => [index("anomalies_window_idx").on(t.service, t.windowStart)],
+  (t) => [index("anomalies_project_window_idx").on(t.projectId, t.service, t.windowStart)],
 );
 
 export const correlations = sqliteTable(
   "correlations",
   {
     id: id(),
+    projectId: projectId(),
     anomalyId: text("anomaly_id")
       .notNull()
       .references(() => anomalies.id, { onDelete: "cascade" }),
@@ -184,6 +195,7 @@ export const hypotheses = sqliteTable(
   "hypotheses",
   {
     id: id(),
+    projectId: projectId(),
     anomalyId: text("anomaly_id")
       .notNull()
       .references(() => anomalies.id, { onDelete: "cascade" }),
@@ -216,6 +228,7 @@ export const llmCalls = sqliteTable(
   "llm_calls",
   {
     id: id(),
+    projectId: projectId(),
     anomalyId: text("anomaly_id").references(() => anomalies.id, {
       onDelete: "cascade",
     }),
@@ -229,7 +242,10 @@ export const llmCalls = sqliteTable(
     succeeded: integer("succeeded", { mode: "boolean" }).notNull(),
     createdAt: createdAt(),
   },
-  (t) => [index("llm_calls_anomaly_idx").on(t.anomalyId)],
+  (t) => [
+    index("llm_calls_anomaly_idx").on(t.anomalyId),
+    index("llm_calls_project_time_idx").on(t.projectId, t.createdAt),
+  ],
 );
 
 /**
@@ -245,6 +261,7 @@ export const alerts = sqliteTable(
   "alerts",
   {
     id: id(),
+    projectId: projectId(),
     anomalyId: text("anomaly_id")
       .notNull()
       .references(() => anomalies.id, { onDelete: "cascade" }),
@@ -279,6 +296,7 @@ export const deploys = sqliteTable(
   "deploys",
   {
     id: id(),
+    projectId: projectId(),
     service: text("service").notNull(),
     sha: text("sha").notNull(),
     environment: text("environment").notNull(),
@@ -286,8 +304,8 @@ export const deploys = sqliteTable(
     createdAt: createdAt(),
   },
   (t) => [
-    uniqueIndex("deploys_identity_idx").on(t.service, t.sha, t.environment),
-    index("deploys_service_time_idx").on(t.service, t.deployedAt),
+    uniqueIndex("deploys_project_identity_idx").on(t.projectId, t.service, t.sha, t.environment),
+    index("deploys_project_time_idx").on(t.projectId, t.service, t.deployedAt),
   ],
 );
 

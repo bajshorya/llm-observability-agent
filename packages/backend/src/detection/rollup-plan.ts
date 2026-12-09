@@ -18,17 +18,25 @@
  * each of those minutes from ALL of its logs. That is idempotent, because
  * buckets are upserts. This file turns those pairs into contiguous runs, so a
  * two-hour backfill is one range query and not 120.
+ *
+ * PROJECTS
+ * Service names are unique only within a project, so every pair carries its
+ * project and runs are planned per (project, service). Two projects that both
+ * log as "api" in the same minute get two runs, and the re-read is filtered by
+ * both, so neither's late logs are folded into the other's buckets.
  */
 
 export const MINUTE_MS = 60_000;
 
 export interface DirtyMinute {
+  projectId: number;
   service: string;
   /** Start of the minute, epoch ms. */
   minute: number;
 }
 
 export interface DirtyRun {
+  projectId: number;
   service: string;
   /** Inclusive, epoch ms. */
   start: number;
@@ -37,35 +45,42 @@ export interface DirtyRun {
 }
 
 /**
- * Coalesce dirty minutes into per-service runs of consecutive minutes,
- * keeping only closed minutes before `before`. That is the bound where the
- * time-based tail starts (it recomputes everything from there for every
- * service), so a minute is never counted twice.
+ * Coalesce dirty minutes into per-(project, service) runs of consecutive
+ * minutes, keeping only closed minutes before `before`. That is the bound where
+ * the time-based tail starts (it recomputes everything from there for every
+ * project and service), so a minute is never counted twice. Runs come out
+ * ordered by project, then service, then time.
  */
 export function planLateRuns(minutes: readonly DirtyMinute[], before: number): DirtyRun[] {
-  const byService = new Map<string, number[]>();
-  for (const { service, minute } of minutes) {
+  // Nested maps rather than a joined string key: nothing about a service name
+  // can then make two projects' entries collide.
+  const byProject = new Map<number, Map<string, number[]>>();
+  for (const { projectId, service, minute } of minutes) {
     if (minute >= before) continue;
+    const byService = byProject.get(projectId) ?? new Map<string, number[]>();
+    byProject.set(projectId, byService);
     const list = byService.get(service) ?? [];
     list.push(minute);
     byService.set(service, list);
   }
 
   const runs: DirtyRun[] = [];
-  for (const [service, list] of [...byService.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-    const sorted = [...new Set(list)].sort((a, b) => a - b);
-    let start = sorted[0]!;
-    let end = start + MINUTE_MS;
-    for (const minute of sorted.slice(1)) {
-      if (minute === end) {
-        end += MINUTE_MS;
-      } else {
-        runs.push({ service, start, end });
-        start = minute;
-        end = minute + MINUTE_MS;
+  for (const [projectId, byService] of [...byProject.entries()].sort(([a], [b]) => a - b)) {
+    for (const [service, list] of [...byService.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+      const sorted = [...new Set(list)].sort((a, b) => a - b);
+      let start = sorted[0]!;
+      let end = start + MINUTE_MS;
+      for (const minute of sorted.slice(1)) {
+        if (minute === end) {
+          end += MINUTE_MS;
+        } else {
+          runs.push({ projectId, service, start, end });
+          start = minute;
+          end = minute + MINUTE_MS;
+        }
       }
+      runs.push({ projectId, service, start, end });
     }
-    runs.push({ service, start, end });
   }
   return runs;
 }

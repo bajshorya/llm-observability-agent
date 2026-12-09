@@ -22,13 +22,21 @@
  * a month of incidents in one go. An alert about something six hours old is a
  * report, and the dashboard is the place for reports.
  *
+ * PROJECTS
+ * One pass covers every project in the database (the worker serves them all),
+ * or one project with `projectId`. Each alert row carries its anomaly's
+ * project, and the correlation and previous-attempt reads keep only rows of
+ * that same project, so one tenant's history can never suppress or annotate
+ * another's page. Every project is sent to the same configured targets for
+ * now; per-project targets arrive with the control database (Phase 4).
+ *
  * NO MODEL CALLS
  * Alerting reads what earlier stages wrote. It never classifies, so it never
  * spends quota — an unclassified anomaly simply has not earned an incident
  * alert yet.
  */
 
-import { desc, gte, inArray } from "drizzle-orm";
+import { and, desc, eq, gte, inArray } from "drizzle-orm";
 import { db } from "../db/client";
 import { alerts, anomalies, correlations } from "../db/schema";
 import { env } from "../env";
@@ -50,7 +58,8 @@ const SEND_TIMEOUT_MS = 10_000;
 const RESEND_URL = "https://api.resend.com/emails";
 
 /**
- * Every configured channel. With none configured, alerts print to stdout so a
+ * Every configured channel, the same for every project until per-project
+ * targets exist (Phase 4). With none configured, alerts print to stdout so a
  * first run still shows what would have paged someone.
  */
 export function configuredTargets(): AlertTarget[] {
@@ -86,6 +95,8 @@ export interface SendAlertsOptions {
   maxAgeMinutes?: number;
   now?: Date;
   targets?: AlertTarget[];
+  /** Only this project's anomalies. Omitted: every project (the worker's pass). */
+  projectId?: number;
 }
 
 export async function deliver(
@@ -122,6 +133,7 @@ export async function sendPendingAlerts(options: SendAlertsOptions = {}): Promis
   const recent = await db
     .select({
       id: anomalies.id,
+      projectId: anomalies.projectId,
       service: anomalies.service,
       windowStart: anomalies.windowStart,
       windowEnd: anomalies.windowEnd,
@@ -133,7 +145,12 @@ export async function sendPendingAlerts(options: SendAlertsOptions = {}): Promis
       injectionEvidence: anomalies.injectionEvidence,
     })
     .from(anomalies)
-    .where(gte(anomalies.detectedAt, since))
+    // instance-wide unless `projectId` is given: one alert pass serves every project.
+    .where(
+      options.projectId === undefined
+        ? gte(anomalies.detectedAt, since)
+        : and(eq(anomalies.projectId, options.projectId), gte(anomalies.detectedAt, since)),
+    )
     .orderBy(anomalies.detectedAt);
 
   const policy = { minSeverity: env.ALERT_MIN_SEVERITY };
@@ -143,10 +160,15 @@ export async function sendPendingAlerts(options: SendAlertsOptions = {}): Promis
   if (due.length === 0) return [];
 
   const ids = due.map((entry) => entry.anomaly.id);
+  // Child rows count only when they share their anomaly's project. Ids are
+  // unique, so this never drops a real row; it keeps each read safe on its own.
+  const projectOf = new Map(due.map((entry) => [entry.anomaly.id, entry.anomaly.projectId]));
+  const sameProject = (row: { anomalyId: string; projectId: number }) => projectOf.get(row.anomalyId) === row.projectId;
 
   const attemptRows = await db
     .select({
       anomalyId: alerts.anomalyId,
+      projectId: alerts.projectId,
       reason: alerts.reason,
       channel: alerts.channel,
       succeeded: alerts.succeeded,
@@ -155,7 +177,7 @@ export async function sendPendingAlerts(options: SendAlertsOptions = {}): Promis
     .where(inArray(alerts.anomalyId, ids));
 
   const attempts = new Map<string, AttemptRecord[]>();
-  for (const row of attemptRows) {
+  for (const row of attemptRows.filter(sameProject)) {
     const key = `${row.anomalyId}|${row.reason}|${row.channel}`;
     attempts.set(key, [...(attempts.get(key) ?? []), { succeeded: row.succeeded }]);
   }
@@ -165,6 +187,7 @@ export async function sendPendingAlerts(options: SendAlertsOptions = {}): Promis
   const correlationRows = await db
     .select({
       anomalyId: correlations.anomalyId,
+      projectId: correlations.projectId,
       suspectedCommitSha: correlations.suspectedCommitSha,
       confidence: correlations.confidence,
     })
@@ -172,8 +195,10 @@ export async function sendPendingAlerts(options: SendAlertsOptions = {}): Promis
     .where(inArray(correlations.anomalyId, ids))
     .orderBy(desc(correlations.createdAt));
   const correlationFor = new Map<string, AlertCorrelation>();
-  for (const row of correlationRows) {
-    if (!correlationFor.has(row.anomalyId)) correlationFor.set(row.anomalyId, row);
+  for (const row of correlationRows.filter(sameProject)) {
+    if (!correlationFor.has(row.anomalyId)) {
+      correlationFor.set(row.anomalyId, { suspectedCommitSha: row.suspectedCommitSha, confidence: row.confidence });
+    }
   }
 
   const outcomes: AlertOutcome[] = [];
@@ -197,6 +222,7 @@ export async function sendPendingAlerts(options: SendAlertsOptions = {}): Promis
         try {
           await deliver(target, message);
           await db.insert(alerts).values({
+            projectId: anomaly.projectId,
             anomalyId: anomaly.id,
             reason,
             channel: target.channel,
@@ -206,6 +232,7 @@ export async function sendPendingAlerts(options: SendAlertsOptions = {}): Promis
         } catch (error) {
           const text = error instanceof Error ? error.message : String(error);
           await db.insert(alerts).values({
+            projectId: anomaly.projectId,
             anomalyId: anomaly.id,
             reason,
             channel: target.channel,

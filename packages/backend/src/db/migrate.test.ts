@@ -6,7 +6,7 @@
 
 import Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
-import { LATEST_VERSION, migrate, missingColumns, migrations, type Migration } from "./migrate";
+import { LATEST_VERSION, TENANT_TABLES, migrate, missingColumns, migrations, type Migration } from "./migrate";
 import * as schema from "./schema";
 
 const TABLES = [
@@ -17,6 +17,8 @@ const TABLES = [
   schema.hypotheses,
   schema.llmCalls,
   schema.alerts,
+  schema.rollupState,
+  schema.deploys,
 ];
 
 const version = (db: Database.Database) => db.pragma("user_version", { simple: true });
@@ -48,6 +50,22 @@ describe("migrate", () => {
     expect(db.prepare("SELECT count(*) AS n FROM anomalies").get()).toEqual({ n: 1 });
   });
 
+  it("re-adopts a tenant database at user_version 0 when two projects share a bucket and a deploy", () => {
+    const db = new Database(":memory:");
+    migrate(db);
+    const rollup = db.prepare("INSERT INTO metrics_rollup (id, project_id, bucket_start, service) VALUES (?, ?, 0, 'api')");
+    rollup.run("a", 1);
+    rollup.run("b", 2);
+    const deploy = db.prepare("INSERT INTO deploys (id, project_id, service, sha, environment, deployed_at, created_at) VALUES (?, ?, 'api', 'abc', 'prod', 1, 1)");
+    deploy.run("a", 1);
+    deploy.run("b", 2);
+    db.pragma("user_version = 0"); // what a .dump restore gives
+
+    expect(() => migrate(db)).not.toThrow();
+    expect(version(db)).toBe(LATEST_VERSION);
+    expect(db.prepare("SELECT count(*) AS n FROM metrics_rollup").get()).toEqual({ n: 2 });
+  });
+
   it("adds a column an older pushed database lacks", () => {
     const db = new Database(":memory:");
     db.exec(`CREATE TABLE hypotheses (
@@ -74,6 +92,42 @@ describe("migrate", () => {
     expect(() => migrate(db, broken)).toThrow();
     expect(version(db)).toBe(0);
     expect(db.prepare("SELECT name FROM sqlite_master WHERE name = 'extra'").get()).toBeUndefined();
+  });
+
+  it("moves an existing version-4 database into project 1, with project-led indexes", () => {
+    const db = new Database(":memory:");
+    migrate(db, migrations.filter((m) => m.version <= 4));
+    db.prepare("INSERT INTO logs (id, timestamp, service, level, message, metadata) VALUES ('l', 1, 'api', 'info', 'm', '{}')").run();
+    db.prepare("INSERT INTO metrics_rollup (id, bucket_start, service) VALUES ('r', 0, 'api')").run();
+    db.prepare("INSERT INTO deploys (id, service, sha, environment, deployed_at, created_at) VALUES ('d', 'api', 'abc', 'prod', 1, 1)").run();
+
+    expect(migrate(db).applied).toEqual(["5_projects"]);
+    expect(missingColumns(db, TABLES)).toEqual([]);
+    for (const table of TENANT_TABLES) {
+      expect(db.prepare(`SELECT count(*) AS n FROM ${table} WHERE project_id <> 1`).get()).toEqual({ n: 0 });
+    }
+    expect(db.prepare("SELECT project_id FROM logs").get()).toEqual({ project_id: 1 });
+
+    const indexes = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all() as { name: string }[]).map((r) => r.name);
+    expect(indexes).not.toContain("logs_service_timestamp_idx");
+    expect(indexes).not.toContain("metrics_rollup_bucket_idx");
+    expect(indexes).not.toContain("deploys_identity_idx");
+    expect(indexes).toContain("logs_project_service_ts_idx");
+    expect(indexes).toContain("metrics_rollup_project_bucket_idx");
+  });
+
+  it("lets two projects share a service name, but not one project twice", () => {
+    const db = new Database(":memory:");
+    migrate(db);
+    const rollup = db.prepare("INSERT INTO metrics_rollup (id, project_id, bucket_start, service) VALUES (?, ?, 0, 'api')");
+    rollup.run("a", 1);
+    expect(() => rollup.run("b", 2)).not.toThrow();
+    expect(() => rollup.run("c", 2)).toThrow(/UNIQUE/);
+
+    const deploy = db.prepare("INSERT INTO deploys (id, project_id, service, sha, environment, deployed_at, created_at) VALUES (?, ?, 'api', 'abc', 'prod', 1, 1)");
+    deploy.run("a", 1);
+    expect(() => deploy.run("b", 2)).not.toThrow();
+    expect(() => deploy.run("c", 2)).toThrow(/UNIQUE/);
   });
 
   it("keeps versions strictly increasing", () => {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { bearerToken, isIngestAuthorized } from "./auth";
+import { SELF_HOST_PROJECT_ID } from "@obs/shared";
+import { bearerToken, ingestProjectFor, isIngestAuthorized } from "./auth";
 
 describe("bearerToken", () => {
   it("extracts the token, case-insensitively on the scheme", () => {
@@ -31,5 +32,14 @@ describe("isIngestAuthorized", () => {
     expect(isIngestAuthorized("Bearer s3cre", "s3cret")).toBe(false);
     expect(isIngestAuthorized("Bearer s3cretX", "s3cret")).toBe(false);
     expect(isIngestAuthorized("s3cret", "s3cret")).toBe(false);
+  });
+});
+
+describe("ingestProjectFor", () => {
+  it("puts every authorised self-host request in project 1, and refuses the rest", () => {
+    expect(ingestProjectFor(undefined, undefined)).toBe(SELF_HOST_PROJECT_ID);
+    expect(ingestProjectFor("Bearer s3cret", "s3cret")).toBe(SELF_HOST_PROJECT_ID);
+    expect(ingestProjectFor("Bearer wrong", "s3cret")).toBeNull();
+    expect(ingestProjectFor(undefined, "s3cret")).toBeNull();
   });
 });

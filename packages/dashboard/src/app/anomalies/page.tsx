@@ -30,7 +30,8 @@ import { anomalyStatuses, severities } from "@obs/shared";
 import { chartRange, minuteGrid } from "@/lib/chart";
 import { isFiltered, parseFilters, sinceOptions, verdicts } from "@/lib/filters";
 import { formatAge, formatWindow, severityClass } from "@/lib/format";
-import { getFunnel, getIngestStatus, getSeries, listAnomalies, listServices } from "@/lib/queries";
+import { getFunnel, getIngestStatus, getSeriesMany, listAnomalies, listServices } from "@/lib/queries";
+import { pageScope } from "@/lib/scope";
 import { NoDatabaseError } from "@/lib/db";
 import { Sparkline } from "../charts";
 import { AutoRefresh } from "../auto-refresh";
@@ -59,6 +60,7 @@ export default async function TimelinePage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const filters = parseFilters(await searchParams);
+  const scope = pageScope();
   const header = (
     <header className="site">
       <h1>Anomalies</h1>
@@ -68,7 +70,7 @@ export default async function TimelinePage({
 
   let loaded: [Awaited<ReturnType<typeof listAnomalies>>, Awaited<ReturnType<typeof getFunnel>>, string[]];
   try {
-    loaded = await Promise.all([listAnomalies(filters), getFunnel(), listServices()]);
+    loaded = await Promise.all([listAnomalies(scope, filters), getFunnel(scope), listServices(scope)]);
   } catch (error) {
     // The backend has not created the database yet. Anything else is a real failure.
     if (!(error instanceof NoDatabaseError)) throw error;
@@ -81,17 +83,14 @@ export default async function TimelinePage({
   }
   const [rows, funnel, services] = loaded;
   const now = new Date();
-  const firstRun = funnel.anomalies === 0 ? await getIngestStatus(now) : null;
+  const firstRun = funnel.anomalies === 0 ? await getIngestStatus(scope, now) : null;
 
-  const series = await Promise.all(
-    rows.map(async (row) => {
-      const { from, to } = chartRange(row.windowStart, row.windowEnd, {
-        beforeMinutes: 45,
-        afterMinutes: 10,
-        maxMinutes: 120,
-      });
-      return minuteGrid(await getSeries(row.service, from, to), from, to);
-    }),
+  const ranges = rows.map((row) => ({
+    service: row.service,
+    ...chartRange(row.windowStart, row.windowEnd, { beforeMinutes: 45, afterMinutes: 10, maxMinutes: 120 }),
+  }));
+  const series = (await getSeriesMany(scope, ranges)).map((points, i) =>
+    minuteGrid(points, ranges[i]!.from, ranges[i]!.to),
   );
 
   const filtered = isFiltered(filters);

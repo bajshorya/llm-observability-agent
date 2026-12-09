@@ -33,3 +33,4 @@ export * from "./schemas/commit";
 export * from "./schemas/deploy";
 export * from "./signature";
 export * from "./sanitize";
+export * from "./scope";

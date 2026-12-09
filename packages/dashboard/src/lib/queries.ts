@@ -20,6 +20,13 @@
  * — `pnpm detect`, `pnpm classify` and `pnpm correlate` are separate commands
  * precisely because each one spends something, and a button that quietly spends
  * quota is how a free tier gets exhausted by a page refresh.
+ *
+ * EVERY READ IS SCOPED TO ONE PROJECT
+ * Each export takes a `ProjectScope` first and filters every tenant table on
+ * `project_id`, including the child reads (correlation, hypothesis, calls,
+ * alerts, samples, series), so each is safe on its own and not only "after the
+ * caller checked the anomaly". A by-id read of another project's row answers
+ * null, which the page turns into a 404: never a hint that the id exists.
  */
 
 import { and, desc, eq, gte, inArray, isNull, lt, or, sql, type SQL } from "drizzle-orm";
@@ -33,7 +40,7 @@ import {
   logs,
   metricsRollup,
 } from "@obs/backend/src/db/schema";
-import type { AnomalyStatus, AnomalyTrigger, Severity } from "@obs/shared";
+import type { AnomalyStatus, AnomalyTrigger, ProjectScope, Severity } from "@obs/shared";
 import type { RollupPoint } from "./chart";
 import type { ServiceRow } from "./services";
 import { sinceOptions, type AnomalyFilters } from "./filters";
@@ -154,6 +161,7 @@ function filterConditions(filters: AnomalyFilters, now: Date): SQL[] {
 
 /** Newest first — an on-call view is always "what just happened". */
 export async function listAnomalies(
+  scope: ProjectScope,
   filters: AnomalyFilters | null = null,
   limit = 100,
   now: Date = new Date(),
@@ -162,16 +170,17 @@ export async function listAnomalies(
   return db
     .select(ANOMALY_COLUMNS)
     .from(anomalies)
-    .where(conditions.length > 0 ? and(...conditions) : undefined)
+    .where(and(eq(anomalies.projectId, scope.projectId), ...conditions))
     .orderBy(desc(anomalies.detectedAt))
     .limit(limit) as Promise<AnomalyRow[]>;
 }
 
 /** Every service that has ever raised an anomaly — the filter's options. */
-export async function listServices(): Promise<string[]> {
+export async function listServices(scope: ProjectScope): Promise<string[]> {
   const rows = await db
     .selectDistinct({ service: anomalies.service })
     .from(anomalies)
+    .where(eq(anomalies.projectId, scope.projectId))
     .orderBy(anomalies.service);
   return rows.map((row) => row.service);
 }
@@ -184,7 +193,12 @@ export async function listServices(): Promise<string[]> {
  * staleness note in CODEBASE.md §19); the evidence packet counts from raw logs
  * and is the authority on exact numbers.
  */
-export async function getSeries(service: string, from: Date, to: Date): Promise<RollupPoint[]> {
+export async function getSeries(
+  scope: ProjectScope,
+  service: string,
+  from: Date,
+  to: Date,
+): Promise<RollupPoint[]> {
   return db
     .select({
       bucketStart: metricsRollup.bucketStart,
@@ -195,6 +209,7 @@ export async function getSeries(service: string, from: Date, to: Date): Promise<
     .from(metricsRollup)
     .where(
       and(
+        eq(metricsRollup.projectId, scope.projectId),
         eq(metricsRollup.service, service),
         eq(metricsRollup.endpoint, ""),
         gte(metricsRollup.bucketStart, from),
@@ -202,6 +217,44 @@ export async function getSeries(service: string, from: Date, to: Date): Promise<
       ),
     )
     .orderBy(metricsRollup.bucketStart);
+}
+
+/**
+ * `getSeries` for many windows in ONE query: the anomaly list draws a
+ * sparkline per row, and a query per row was up to 100 reads per render, every
+ * 30 s per open tab. The windows go in as a VALUES list and are joined against
+ * the rollup's (project, service, endpoint, bucket) index, so each window still
+ * reads only its own minutes. Result i belongs to windows[i].
+ */
+export async function getSeriesMany(
+  scope: ProjectScope,
+  windows: readonly { service: string; from: Date; to: Date }[],
+): Promise<RollupPoint[][]> {
+  const out: RollupPoint[][] = windows.map(() => []);
+  if (windows.length === 0) return out;
+
+  const values = sql.join(
+    windows.map((w, i) => sql`(${i}, ${w.service}, ${w.from.getTime()}, ${w.to.getTime()})`),
+    sql`, `,
+  );
+  const rows = db.all<{ i: number; bucketStart: number; requestCount: number; errorCount: number; p95Ms: number }>(sql`
+    with w(i, service, f, t) as (values ${values})
+    select w.i as i, m.bucket_start as bucketStart, m.request_count as requestCount,
+           m.error_count as errorCount, m.p95_ms as p95Ms
+    from w join ${metricsRollup} m
+      on m.project_id = ${scope.projectId} and m.service = w.service and m.endpoint = ''
+     and m.bucket_start >= w.f and m.bucket_start < w.t
+    order by w.i, m.bucket_start`);
+
+  for (const row of rows) {
+    out[Number(row.i)]!.push({
+      bucketStart: new Date(Number(row.bucketStart)),
+      requestCount: row.requestCount,
+      errorCount: row.errorCount,
+      p95Ms: row.p95Ms,
+    });
+  }
+  return out;
 }
 
 export interface AlertRow {
@@ -216,7 +269,7 @@ export interface AlertRow {
  * Every alert attempt for this anomaly. Returns [] on a database created
  * before the alerts table existed, rather than failing the whole page.
  */
-export async function getAlerts(anomalyId: string): Promise<AlertRow[]> {
+export async function getAlerts(scope: ProjectScope, anomalyId: string): Promise<AlertRow[]> {
   try {
     return await db
       .select({
@@ -227,19 +280,23 @@ export async function getAlerts(anomalyId: string): Promise<AlertRow[]> {
         createdAt: alerts.createdAt,
       })
       .from(alerts)
-      .where(eq(alerts.anomalyId, anomalyId))
+      .where(and(eq(alerts.projectId, scope.projectId), eq(alerts.anomalyId, anomalyId)))
       .orderBy(alerts.createdAt);
   } catch {
     return [];
   }
 }
 
-export async function getAnomaly(id: string): Promise<AnomalyRow | null> {
-  const [row] = await db.select(ANOMALY_COLUMNS).from(anomalies).where(eq(anomalies.id, id));
+/** Null when the id does not exist OR belongs to another project; the two are indistinguishable on purpose. */
+export async function getAnomaly(scope: ProjectScope, id: string): Promise<AnomalyRow | null> {
+  const [row] = await db
+    .select(ANOMALY_COLUMNS)
+    .from(anomalies)
+    .where(and(eq(anomalies.projectId, scope.projectId), eq(anomalies.id, id)));
   return (row as AnomalyRow | undefined) ?? null;
 }
 
-export async function getCorrelation(anomalyId: string): Promise<CorrelationRow | null> {
+export async function getCorrelation(scope: ProjectScope, anomalyId: string): Promise<CorrelationRow | null> {
   const [row] = await db
     .select({
       suspectedCommitSha: correlations.suspectedCommitSha,
@@ -249,14 +306,14 @@ export async function getCorrelation(anomalyId: string): Promise<CorrelationRow 
       createdAt: correlations.createdAt,
     })
     .from(correlations)
-    .where(eq(correlations.anomalyId, anomalyId))
+    .where(and(eq(correlations.projectId, scope.projectId), eq(correlations.anomalyId, anomalyId)))
     .orderBy(desc(correlations.createdAt))
     .limit(1);
 
   return (row as CorrelationRow | undefined) ?? null;
 }
 
-export async function getHypothesis(anomalyId: string): Promise<HypothesisRow | null> {
+export async function getHypothesis(scope: ProjectScope, anomalyId: string): Promise<HypothesisRow | null> {
   const [row] = await db
     .select({
       explainsTheFailure: hypotheses.explainsTheFailure,
@@ -267,7 +324,7 @@ export async function getHypothesis(anomalyId: string): Promise<HypothesisRow | 
       createdAt: hypotheses.createdAt,
     })
     .from(hypotheses)
-    .where(eq(hypotheses.anomalyId, anomalyId))
+    .where(and(eq(hypotheses.projectId, scope.projectId), eq(hypotheses.anomalyId, anomalyId)))
     .orderBy(desc(hypotheses.createdAt))
     .limit(1);
 
@@ -282,7 +339,7 @@ export async function getHypothesis(anomalyId: string): Promise<HypothesisRow | 
  * correlation. A page that showed only a total would hide a stage that ran
  * three times.
  */
-export async function getLlmCalls(anomalyId: string): Promise<LlmCallRow[]> {
+export async function getLlmCalls(scope: ProjectScope, anomalyId: string): Promise<LlmCallRow[]> {
   return db
     .select({
       agent: llmCalls.agent,
@@ -296,7 +353,7 @@ export async function getLlmCalls(anomalyId: string): Promise<LlmCallRow[]> {
       createdAt: llmCalls.createdAt,
     })
     .from(llmCalls)
-    .where(eq(llmCalls.anomalyId, anomalyId))
+    .where(and(eq(llmCalls.projectId, scope.projectId), eq(llmCalls.anomalyId, anomalyId)))
     .orderBy(llmCalls.createdAt) as Promise<LlmCallRow[]>;
 }
 
@@ -317,7 +374,7 @@ export interface Funnel {
  * every dismissed one is a correlation that never happened. Putting it at the
  * top of the page makes the argument visible without reading a document.
  */
-export async function getFunnel(): Promise<Funnel> {
+export async function getFunnel(scope: ProjectScope): Promise<Funnel> {
   const [counts] = await db
     .select({
       anomalies: sql<number>`count(*)`,
@@ -325,16 +382,21 @@ export async function getFunnel(): Promise<Funnel> {
       realIncidents: sql<number>`sum(case when ${anomalies.isRealIncident} = 1 then 1 else 0 end)`,
       dismissed: sql<number>`sum(case when ${anomalies.isRealIncident} = 0 then 1 else 0 end)`,
     })
-    .from(anomalies);
+    .from(anomalies)
+    .where(eq(anomalies.projectId, scope.projectId));
 
   const [correlated] = await db
     .select({
       correlated: sql<number>`count(*)`,
       attributed: sql<number>`sum(case when ${correlations.suspectedCommitSha} is not null then 1 else 0 end)`,
     })
-    .from(correlations);
+    .from(correlations)
+    .where(eq(correlations.projectId, scope.projectId));
 
-  const [diagnosed] = await db.select({ n: sql<number>`count(*)` }).from(hypotheses);
+  const [diagnosed] = await db
+    .select({ n: sql<number>`count(*)` })
+    .from(hypotheses)
+    .where(eq(hypotheses.projectId, scope.projectId));
 
   return {
     anomalies: counts?.anomalies ?? 0,
@@ -364,6 +426,7 @@ export interface WindowSample {
  * thousand lines to reach the verdict.
  */
 export async function getWindowSample(
+  scope: ProjectScope,
   service: string,
   windowStart: Date,
   windowEnd: Date,
@@ -379,6 +442,7 @@ export async function getWindowSample(
     .from(logs)
     .where(
       and(
+        eq(logs.projectId, scope.projectId),
         eq(logs.service, service),
         gte(logs.timestamp, windowStart),
         lt(logs.timestamp, windowEnd),
@@ -458,29 +522,36 @@ const usageColumns = {
  * `today` is grouped by provider AND model because free-tier quotas are per
  * model — it is the number that says whether the next run will hit a 429.
  */
-export async function getCostSummary(days = 14, now: Date = new Date()): Promise<CostSummary> {
+export async function getCostSummary(
+  scope: ProjectScope,
+  days = 14,
+  now: Date = new Date(),
+): Promise<CostSummary> {
   const dayStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
   const since = new Date(dayStart.getTime() - (days - 1) * 86_400_000);
   const dayExpr = sql<string>`strftime('%Y-%m-%d', ${llmCalls.createdAt} / 1000, 'unixepoch')`;
+  const ours = eq(llmCalls.projectId, scope.projectId);
 
-  const [total] = await db.select({ key: sql<string>`'all'`, ...usageColumns }).from(llmCalls);
+  const [total] = await db.select({ key: sql<string>`'all'`, ...usageColumns }).from(llmCalls).where(ours);
 
   const byAgent = await db
     .select({ key: llmCalls.agent, ...usageColumns })
     .from(llmCalls)
+    .where(ours)
     .groupBy(llmCalls.agent)
     .orderBy(desc(sql`count(*)`));
 
   const byModel = await db
     .select({ key: sql<string>`${llmCalls.provider} || ' · ' || ${llmCalls.model}`, ...usageColumns })
     .from(llmCalls)
+    .where(ours)
     .groupBy(llmCalls.provider, llmCalls.model)
     .orderBy(desc(sql`count(*)`));
 
   const dayRows = await db
     .select({ day: dayExpr, requests: usageColumns.requests, failed: usageColumns.failed })
     .from(llmCalls)
-    .where(gte(llmCalls.createdAt, since))
+    .where(and(ours, gte(llmCalls.createdAt, since)))
     .groupBy(dayExpr);
 
   // A dense run of days, so a day with no calls is drawn as zero, not skipped.
@@ -494,14 +565,18 @@ export async function getCostSummary(days = 14, now: Date = new Date()): Promise
   const today = await db
     .select({ provider: llmCalls.provider, model: llmCalls.model, requests: usageColumns.requests })
     .from(llmCalls)
-    .where(gte(llmCalls.createdAt, dayStart))
+    .where(and(ours, gte(llmCalls.createdAt, dayStart)))
     .groupBy(llmCalls.provider, llmCalls.model)
     .orderBy(desc(usageColumns.requests));
 
   const [withCalls] = await db
     .select({ n: sql<number>`count(distinct ${llmCalls.anomalyId})` })
-    .from(llmCalls);
-  const [anomalyTotal] = await db.select({ n: sql<number>`count(*)` }).from(anomalies);
+    .from(llmCalls)
+    .where(ours);
+  const [anomalyTotal] = await db
+    .select({ n: sql<number>`count(*)` })
+    .from(anomalies)
+    .where(eq(anomalies.projectId, scope.projectId));
 
   const empty: UsageGroup = {
     key: "all", calls: 0, requests: 0, failed: 0, repairs: 0, inputTokens: 0, outputTokens: 0, avgLatencyMs: 0,
@@ -535,11 +610,16 @@ export interface IngestService {
  * index, which is fine until a system with zero anomalies has tens of millions
  * of lines; upgrade by reading the newest rollup bucket per service instead.
  */
-export async function getIngestStatus(now: Date = new Date(), limit = 50): Promise<IngestService[]> {
+export async function getIngestStatus(
+  scope: ProjectScope,
+  now: Date = new Date(),
+  limit = 50,
+): Promise<IngestService[]> {
   const lastSeen = sql<number>`max(${logs.timestamp})`;
   const seen = await db
     .select({ service: logs.service, lastLogAt: lastSeen })
     .from(logs)
+    .where(eq(logs.projectId, scope.projectId))
     .groupBy(logs.service)
     .orderBy(desc(lastSeen))
     .limit(limit);
@@ -550,6 +630,7 @@ export async function getIngestStatus(now: Date = new Date(), limit = 50): Promi
     .from(metricsRollup)
     .where(
       and(
+        eq(metricsRollup.projectId, scope.projectId),
         eq(metricsRollup.endpoint, ""),
         gte(metricsRollup.bucketStart, new Date(now.getTime() - 3_600_000)),
       ),
@@ -574,8 +655,12 @@ export async function getIngestStatus(now: Date = new Date(), limit = 50): Promi
  *
  * Capped at 100 services; ordering is the page's job (`sortServices`).
  */
-export async function getServiceOverview(now: Date = new Date(), limit = 100): Promise<ServiceRow[]> {
-  const base = await getIngestStatus(now, limit);
+export async function getServiceOverview(
+  scope: ProjectScope,
+  now: Date = new Date(),
+  limit = 100,
+): Promise<ServiceRow[]> {
+  const base = await getIngestStatus(scope, now, limit);
   if (base.length === 0) return [];
 
   const errors = await db
@@ -583,6 +668,7 @@ export async function getServiceOverview(now: Date = new Date(), limit = 100): P
     .from(metricsRollup)
     .where(
       and(
+        eq(metricsRollup.projectId, scope.projectId),
         eq(metricsRollup.endpoint, ""),
         gte(metricsRollup.bucketStart, new Date(now.getTime() - 3_600_000)),
       ),
@@ -593,7 +679,7 @@ export async function getServiceOverview(now: Date = new Date(), limit = 100): P
   const open = await db
     .select({ service: anomalies.service, n: sql<number>`count(*)` })
     .from(anomalies)
-    .where(sql`${anomalies.status} != 'resolved'`)
+    .where(and(eq(anomalies.projectId, scope.projectId), sql`${anomalies.status} != 'resolved'`))
     .groupBy(anomalies.service);
   const openByService = new Map(open.map((row) => [row.service, row.n]));
 

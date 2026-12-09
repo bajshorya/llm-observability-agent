@@ -18,11 +18,15 @@
  * `--silent` is required, not cosmetic: without it pnpm prints a "> script"
  * banner to stdout before this starts, and a client reads that as a corrupt
  * protocol message. Reads DATABASE_URL like every other command.
+ *
+ * ONE PROJECT: every read is scoped to the self-hosted project (1). A hosted
+ * MCP would mint the scope from its own credential, never from a tool argument.
  */
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import { SELF_HOST_SCOPE } from "@obs/shared";
 import {
   getAnomaly,
   getCorrelation,
@@ -33,6 +37,7 @@ import {
 import { sinceOptions, verdicts } from "@obs/dashboard/src/lib/filters";
 import { clampLimit, costSummary, incidentDetail, incidentSummary, UNTRUSTED_NOTICE } from "./format";
 
+const scope = SELF_HOST_SCOPE;
 const server = new McpServer({ name: "obs-agent", version: "0.1.0" });
 
 const text = (payload: unknown) => ({
@@ -62,6 +67,7 @@ server.registerTool(
   },
   async ({ verdict, since, service, limit }) => {
     const rows = await listAnomalies(
+      scope,
       { service: service ?? null, severity: null, verdict, status: null, since, q: null },
       clampLimit(limit),
     );
@@ -82,9 +88,9 @@ server.registerTool(
     annotations: readOnly,
   },
   async ({ id }) => {
-    const anomaly = await getAnomaly(id);
+    const anomaly = await getAnomaly(scope, id);
     if (!anomaly) return failure(`No incident with id ${id}. Use list_incidents for valid ids.`);
-    const [correlation, hypothesis] = await Promise.all([getCorrelation(id), getHypothesis(id)]);
+    const [correlation, hypothesis] = await Promise.all([getCorrelation(scope, id), getHypothesis(scope, id)]);
     return text(incidentDetail(anomaly, correlation, hypothesis));
   },
 );
@@ -99,7 +105,7 @@ server.registerTool(
     inputSchema: { days: z.number().int().min(1).max(90).default(14) },
     annotations: readOnly,
   },
-  async ({ days }) => text(costSummary(await getCostSummary(days))),
+  async ({ days }) => text(costSummary(await getCostSummary(scope, days))),
 );
 
 await server.connect(new StdioServerTransport());

@@ -98,6 +98,7 @@ function reportOutcome(outcome: ClassificationOutcome): void {
 }
 
 async function printStats(): Promise<void> {
+  // instance-wide: `--stats` reports the whole install, every project.
   const funnel = await classificationFunnel();
   const usage = await llmUsageSummary();
 
@@ -149,6 +150,7 @@ async function main(): Promise<void> {
   }
 
   if (values.preview) {
+    // instance-wide: an anomaly id is unique across projects; with none, the newest of any.
     const prompt = await previewPrompt(values.preview);
     console.log(prompt ?? `No anomaly found with id ${values.preview}`);
     return;
@@ -167,6 +169,7 @@ async function main(): Promise<void> {
   }
 
   const provider = providerName ? createProvider(providerName) : createProvider();
+  // instance-wide: the operator classifies pending anomalies of every project, oldest first.
   const result = await classifyAnomalies({ provider, limit, anomalyId: values.anomaly });
 
   console.log(`Provider: ${result.provider} (${result.model})`);
@@ -174,6 +177,7 @@ async function main(): Promise<void> {
   if (result.outcomes.length === 0) {
     // Two different empty results, and saying the wrong one sends someone
     // looking for a bug in this tier when they need the one before it.
+    // instance-wide: explains the empty result for the whole install.
     const total = await anomalyCount();
     console.log(
       total === 0

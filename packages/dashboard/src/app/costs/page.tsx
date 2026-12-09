@@ -21,6 +21,7 @@
 import Link from "next/link";
 import { Shell } from "../shell";
 import { getCostSummary, type UsageGroup } from "@/lib/queries";
+import { pageScope } from "@/lib/scope";
 import { DayBars } from "../charts";
 
 export const dynamic = "force-dynamic";
@@ -60,7 +61,7 @@ function UsageTable({ rows, label }: { rows: UsageGroup[]; label: string }) {
 }
 
 export default async function CostsPage() {
-  const cost = await getCostSummary();
+  const cost = await getCostSummary(pageScope());
   const { total } = cost;
   const failureRate = total.calls > 0 ? (total.failed / total.calls) * 100 : 0;
   const neverCalled = cost.anomaliesTotal - cost.anomaliesWithCalls;

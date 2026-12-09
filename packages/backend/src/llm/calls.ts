@@ -33,13 +33,22 @@
  * Eval runs deliberately do NOT write here — see `eval/run.ts`.
  */
 
-import { sql } from "drizzle-orm";
+import { SELF_HOST_PROJECT_ID } from "@obs/shared";
+import { eq, sql } from "drizzle-orm";
 import { db } from "../db/client";
-import { llmCalls } from "../db/schema";
+import { anomalies, llmCalls } from "../db/schema";
 import type { LlmCallSink } from "./structured";
 
 export const recordLlmCall: LlmCallSink = async (record) => {
+  // A call is charged to the project of the anomaly it judged. Every pipeline
+  // call has one; a call without one (none exist yet) is the operator's own.
+  const [owner] = record.anomalyId
+    ? await db.select({ projectId: anomalies.projectId }).from(anomalies).where(eq(anomalies.id, record.anomalyId))
+    : [];
+  if (record.anomalyId && !owner) throw new Error(`llm call for unknown anomaly ${record.anomalyId}`);
+
   await db.insert(llmCalls).values({
+    projectId: owner?.projectId ?? SELF_HOST_PROJECT_ID,
     anomalyId: record.anomalyId,
     provider: record.provider,
     model: record.model,
@@ -64,8 +73,11 @@ export interface LlmUsageRow {
   avgLatencyMs: number;
 }
 
-/** Per-agent usage, which is the granularity the two-tier claim is made at. */
-export async function llmUsageSummary(): Promise<LlmUsageRow[]> {
+/**
+ * Per-agent usage, which is the granularity the two-tier claim is made at.
+ * `projectId` narrows it to one project; omitted, it is the whole instance.
+ */
+export async function llmUsageSummary(projectId?: number): Promise<LlmUsageRow[]> {
   return db
     .select({
       agent: llmCalls.agent,
@@ -79,6 +91,8 @@ export async function llmUsageSummary(): Promise<LlmUsageRow[]> {
       avgLatencyMs: sql<number>`avg(${llmCalls.latencyMs})`,
     })
     .from(llmCalls)
+    // instance-wide unless `projectId` is given: `pnpm classify --stats` is an operator report.
+    .where(projectId === undefined ? undefined : eq(llmCalls.projectId, projectId))
     .groupBy(llmCalls.agent, llmCalls.provider, llmCalls.model)
     .orderBy(llmCalls.agent);
 }

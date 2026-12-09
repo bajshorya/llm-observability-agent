@@ -39,12 +39,20 @@
  * `applied` defaults to false and is never written by this file. There is no
  * code path in this repository that applies a suggested fix. That is deliberate
  * and is the whole reason the column exists.
+ *
+ * PROJECTS
+ * An anomaly, its correlation and its hypothesis all belong to one project.
+ * The correlation is joined on the anomaly's id AND project, the hypothesis is
+ * written to that project, and `options.scope` narrows a run to one project
+ * (default: every project; self-hosted that is project 1). The project never
+ * enters the packet, so golden cases stay byte-identical.
  */
 
 import { and, asc, desc, eq, notInArray, sql } from "drizzle-orm";
 import {
   hypothesisSchema,
   type CandidateCommit,
+  type ProjectScope,
   type Hypothesis,
   type LlmCallStats,
   type Severity,
@@ -88,10 +96,13 @@ export interface DiagnoseOptions {
    */
   excludeIds?: readonly string[] | undefined;
   repoPath?: string | undefined;
+  /** Only this project's incidents. Omitted, every project's (the operator's view). */
+  scope?: ProjectScope | undefined;
 }
 
 interface PendingDiagnosis {
   id: string;
+  projectId: number;
   service: string;
   windowStart: Date;
   windowEnd: Date;
@@ -107,6 +118,7 @@ interface PendingDiagnosis {
 
 const PENDING_COLUMNS = {
   id: anomalies.id,
+  projectId: anomalies.projectId,
   service: anomalies.service,
   windowStart: anomalies.windowStart,
   windowEnd: anomalies.windowEnd,
@@ -121,6 +133,25 @@ const PENDING_COLUMNS = {
 };
 
 /**
+ * The anomaly ⋈ correlation join used by every read here. The correlation must
+ * be in the anomaly's own project, not merely carry its id.
+ */
+function incidentsWithCorrelation() {
+  return db
+    .select(PENDING_COLUMNS)
+    .from(anomalies)
+    .innerJoin(
+      correlations,
+      and(eq(correlations.anomalyId, anomalies.id), eq(correlations.projectId, anomalies.projectId)),
+    );
+}
+
+/** The anomaly filter for a scope; no scope means every project. */
+function inScope(scope: ProjectScope | undefined) {
+  return scope ? eq(anomalies.projectId, scope.projectId) : undefined;
+}
+
+/**
  * Attributed incidents with no hypothesis yet, oldest first.
  *
  * Keyed off the absence of a row rather than a status value, for the same
@@ -129,21 +160,25 @@ const PENDING_COLUMNS = {
  * re-work.
  */
 async function loadPending(options: DiagnoseOptions): Promise<PendingDiagnosis[]> {
-  const alreadyDiagnosed = db.select({ id: hypotheses.anomalyId }).from(hypotheses);
+  // Correlated subquery: a hypothesis counts only in its anomaly's own project.
+  const alreadyDiagnosed = db
+    .select({ id: hypotheses.anomalyId })
+    .from(hypotheses)
+    .where(eq(hypotheses.projectId, anomalies.projectId));
 
-  const base = db
-    .select(PENDING_COLUMNS)
-    .from(anomalies)
-    .innerJoin(correlations, eq(correlations.anomalyId, anomalies.id));
+  const base = incidentsWithCorrelation();
 
   if (options.anomalyId) {
-    return base.where(eq(anomalies.id, options.anomalyId)) as Promise<PendingDiagnosis[]>;
+    return base.where(and(eq(anomalies.id, options.anomalyId), inScope(options.scope))) as Promise<
+      PendingDiagnosis[]
+    >;
   }
 
   return base
     .where(
       and(
         eq(anomalies.isRealIncident, true),
+        inScope(options.scope),
         // A declined correlation has no commit, so there is no diff to reason
         // from. See the header on why that is a scoping decision.
         sql`${correlations.suspectedCommitSha} is not null`,
@@ -184,8 +219,13 @@ export async function buildDiagnosisInput(
  * Persist the hypothesis. `applied` is left at its default of false and is
  * never set by this code — the agent diagnoses, a human decides.
  */
-async function persistHypothesis(anomalyId: string, hypothesis: Hypothesis): Promise<void> {
+async function persistHypothesis(
+  incident: Pick<PendingDiagnosis, "id" | "projectId">,
+  hypothesis: Hypothesis,
+): Promise<void> {
+  const anomalyId = incident.id;
   await db.insert(hypotheses).values({
+    projectId: incident.projectId,
     anomalyId,
     explainsTheFailure: hypothesis.explainsTheFailure,
     rootCause: hypothesis.rootCause,
@@ -193,7 +233,10 @@ async function persistHypothesis(anomalyId: string, hypothesis: Hypothesis): Pro
     confidence: hypothesis.confidence,
   });
 
-  await db.update(anomalies).set({ status: "diagnosed" }).where(eq(anomalies.id, anomalyId));
+  await db
+    .update(anomalies)
+    .set({ status: "diagnosed" })
+    .where(and(eq(anomalies.id, anomalyId), eq(anomalies.projectId, incident.projectId)));
 }
 
 export async function diagnoseAnomalies(
@@ -230,7 +273,7 @@ export async function diagnoseAnomalies(
         onCall: recordLlmCall,
       });
 
-      await persistHypothesis(incident.id, value);
+      await persistHypothesis(incident, value);
 
       outcomes.push({
         anomalyId: incident.id,
@@ -261,12 +304,17 @@ export async function diagnoseAnomalies(
  * "already diagnosed" would hide the most interesting state this pipeline
  * produces.
  */
-export async function attributedCount(): Promise<number> {
+export async function attributedCount(scope?: ProjectScope): Promise<number> {
+  // instance-wide unless scoped: the operator's CLI counts every project.
   const [row] = await db
     .select({ n: sql<number>`count(*)` })
     .from(correlations)
-    .where(sql`${correlations.suspectedCommitSha} is not null`);
+    .where(and(sql`${correlations.suspectedCommitSha} is not null`, correlationsInScope(scope)));
   return row?.n ?? 0;
+}
+
+function correlationsInScope(scope: ProjectScope | undefined) {
+  return scope ? eq(correlations.projectId, scope.projectId) : undefined;
 }
 
 export interface DiagnosisFunnel {
@@ -284,12 +332,14 @@ export interface DiagnosisFunnel {
  * stage that never disagrees with its input is a stage that is not adding a
  * judgement, and this is the only place that would be visible.
  */
-export async function diagnosisFunnel(): Promise<DiagnosisFunnel> {
+export async function diagnosisFunnel(scope?: ProjectScope): Promise<DiagnosisFunnel> {
+  // instance-wide unless scoped: the operator's CLI reports every project.
   const [attributed] = await db
     .select({
       attributed: sql<number>`sum(case when ${correlations.suspectedCommitSha} is not null then 1 else 0 end)`,
     })
-    .from(correlations);
+    .from(correlations)
+    .where(correlationsInScope(scope));
 
   const [rows] = await db
     .select({
@@ -298,7 +348,8 @@ export async function diagnosisFunnel(): Promise<DiagnosisFunnel> {
       unexplained: sql<number>`sum(case when ${hypotheses.explainsTheFailure} = 0 then 1 else 0 end)`,
       applied: sql<number>`sum(case when ${hypotheses.applied} = 1 then 1 else 0 end)`,
     })
-    .from(hypotheses);
+    .from(hypotheses)
+    .where(scope ? eq(hypotheses.projectId, scope.projectId) : undefined);
 
   return {
     attributed: attributed?.attributed ?? 0,
@@ -329,22 +380,22 @@ export interface RenderedDiagnosis {
  *
  * The pipeline never passes it: a real diagnosis must reason about the commit
  * Phase 3 actually named.
+ *
+ * `scope` (or `options.scope`) limits the lookup to one project: an anomaly
+ * outside it is treated as not found.
  */
 export async function renderDiagnosisFor(
   anomalyId?: string,
   options: DiagnoseOptions = {},
   shaOverride?: string,
+  scope: ProjectScope | undefined = options.scope,
 ): Promise<RenderedDiagnosis | null> {
   const [incident] = anomalyId
-    ? ((await db
-        .select(PENDING_COLUMNS)
-        .from(anomalies)
-        .innerJoin(correlations, eq(correlations.anomalyId, anomalies.id))
-        .where(eq(anomalies.id, anomalyId))) as PendingDiagnosis[])
-    : ((await db
-        .select(PENDING_COLUMNS)
-        .from(anomalies)
-        .innerJoin(correlations, eq(correlations.anomalyId, anomalies.id))
+    ? ((await incidentsWithCorrelation().where(
+        and(eq(anomalies.id, anomalyId), inScope(scope)),
+      )) as PendingDiagnosis[])
+    : ((await incidentsWithCorrelation()
+        .where(inScope(scope))
         .orderBy(desc(anomalies.detectedAt))
         .limit(1)) as PendingDiagnosis[]);
 
@@ -371,17 +422,13 @@ export async function previewDiagnosisPrompt(
   anomalyId?: string,
   options: DiagnoseOptions = {},
 ): Promise<string | null> {
+  const scope = options.scope;
   const [incident] = anomalyId
-    ? ((await db
-        .select(PENDING_COLUMNS)
-        .from(anomalies)
-        .innerJoin(correlations, eq(correlations.anomalyId, anomalies.id))
-        .where(eq(anomalies.id, anomalyId))) as PendingDiagnosis[])
-    : ((await db
-        .select(PENDING_COLUMNS)
-        .from(anomalies)
-        .innerJoin(correlations, eq(correlations.anomalyId, anomalies.id))
-        .where(sql`${correlations.suspectedCommitSha} is not null`)
+    ? ((await incidentsWithCorrelation().where(
+        and(eq(anomalies.id, anomalyId), inScope(scope)),
+      )) as PendingDiagnosis[])
+    : ((await incidentsWithCorrelation()
+        .where(and(sql`${correlations.suspectedCommitSha} is not null`, inScope(scope)))
         .orderBy(desc(anomalies.detectedAt))
         .limit(1)) as PendingDiagnosis[]);
 

@@ -93,6 +93,7 @@ function reportOutcome(outcome: DiagnosisOutcome): void {
 }
 
 async function printStats(): Promise<void> {
+  // instance-wide: `--stats` reports the whole install, every project.
   const funnel = await diagnosisFunnel();
 
   console.log("Diagnosis funnel:");
@@ -133,6 +134,7 @@ async function main(): Promise<void> {
   const shared = values.repo !== undefined ? { repoPath: values.repo } : {};
 
   if (values.preview) {
+    // instance-wide: an anomaly id is unique across projects; with none, the newest of any.
     const prompt = await previewDiagnosisPrompt(values.anomaly, shared);
     console.log(
       prompt ??
@@ -154,11 +156,13 @@ async function main(): Promise<void> {
   }
 
   const provider = providerName ? createProvider(providerName) : createProvider();
+  // instance-wide: the operator diagnoses pending incidents of every project.
   const result = await diagnoseAnomalies({ provider, limit, anomalyId: values.anomaly, ...shared });
 
   console.log(`Provider: ${result.provider} (${result.model})`);
 
   if (result.outcomes.length === 0) {
+    // instance-wide: explains the empty result for the whole install.
     const total = await attributedCount();
     console.log(
       values.anomaly

@@ -19,12 +19,20 @@
  * service's name; per-service keys bound to a `service` value would, at the
  * cost of a key table and a way to issue keys. Not built until it is needed.
  *
+ * WHICH PROJECT A REQUEST WRITES TO
+ * The credential decides it, never the body: `ingestProjectFor` maps an
+ * authorised request to a project id. Self-hosted there is one project, so
+ * every authorised request is `SELF_HOST_PROJECT_ID`. The hosted phase replaces
+ * this with a lookup of the key in `ingest_keys`; the routes already read the
+ * project only from here (via `request.projectId`), so nothing else changes.
+ *
  * COMPARISON
  * Both sides are hashed before `timingSafeEqual`, so the comparison takes the
  * same time whatever the length or content of the guess.
  */
 
 import { createHash, timingSafeEqual } from "node:crypto";
+import { SELF_HOST_PROJECT_ID } from "@obs/shared";
 
 const digest = (value: string): Buffer => createHash("sha256").update(value).digest();
 
@@ -41,4 +49,12 @@ export function isIngestAuthorized(header: string | undefined, apiKey: string | 
   const token = bearerToken(header);
   if (token === null) return false;
   return timingSafeEqual(digest(token), digest(apiKey));
+}
+
+/**
+ * The project an authorised request writes to, or null when it is not
+ * authorised. Self-host only: one key (or none) means one project.
+ */
+export function ingestProjectFor(header: string | undefined, apiKey: string | undefined): number | null {
+  return isIngestAuthorized(header, apiKey) ? SELF_HOST_PROJECT_ID : null;
 }

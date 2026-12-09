@@ -58,6 +58,8 @@ import { env, llmProviderNames, type LlmProviderName } from "../env";
 import { createProvider } from "../llm";
 import { loadCases, saveCase, type GoldenCase } from "./cases";
 import { runEval } from "./run";
+import { db } from "../db/client";
+import { assertSingleProject } from "./single-project";
 import type { CaseScore, EvalSummary } from "./score";
 
 const USAGE = `
@@ -197,6 +199,7 @@ async function captureCorrelation(
    * half the packet is a fresh model answer and the set's difficulty drifts.
    * See `verdicts.ts`.
    */
+  assertSingleProject(db); // instance-wide render below is safe only on a one-project database
   const scenario = (values["scenario"] as string | undefined) ?? name;
   const verdict = loadPinnedVerdict(scenario);
 
@@ -415,6 +418,7 @@ async function captureDiagnosis(
     throw new Error(`--explains must be "yes" or "no"`);
   }
 
+  assertSingleProject(db); // instance-wide render below is safe only on a one-project database
   const rendered = await renderDiagnosisFor(
     undefined,
     {},
@@ -570,6 +574,7 @@ async function capture(values: Record<string, string | boolean | undefined>): Pr
     throw new Error(`--expect must be "incident" or "benign"`);
   }
 
+  assertSingleProject(db); // instance-wide render below is safe only on a one-project database
   const rendered = await renderContextForAnomaly();
   if (!rendered) {
     throw new Error("No anomalies in the database. Inject a scenario and run `pnpm detect` first.");

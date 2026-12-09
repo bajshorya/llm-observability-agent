@@ -10,10 +10,17 @@
  * rollup, and two detection passes (the first creates anomalies, the second is
  * the steady state every later tick sees).
  *
+ * PROJECTS
+ * `--projects n` spreads the services round-robin over projects 1..n. With
+ * n > 1 every project gets the SAME service names (svc-0000, svc-0001, ...), so
+ * the bench also exercises same-named services in different projects: they
+ * must roll up and be judged as separate series. One error burst is planted
+ * in svc-0000 of project 1 only.
+ *
  * It always writes to a scratch file (never DATABASE_URL from .env) and
  * deletes it afterwards unless --keep is given.
  *
- *   pnpm --filter @obs/backend bench:tenancy --services 100 --minutes 120 --rate 30
+ *   pnpm --filter @obs/backend bench:tenancy --services 100 --projects 4 --minutes 120 --rate 30
  */
 
 import { mkdtempSync, rmSync, statSync } from "node:fs";
@@ -24,6 +31,7 @@ import { parseArgs } from "node:util";
 const { values } = parseArgs({
   options: {
     services: { type: "string", default: "20" },
+    projects: { type: "string", default: "1" },
     minutes: { type: "string", default: "120" },
     rate: { type: "string", default: "30" },
     keep: { type: "boolean", default: false },
@@ -31,9 +39,10 @@ const { values } = parseArgs({
 });
 
 const services = Number(values.services);
+const projects = Number(values.projects);
 const minutes = Number(values.minutes);
 const rate = Number(values.rate);
-for (const [name, value] of Object.entries({ services, minutes, rate })) {
+for (const [name, value] of Object.entries({ services, projects, minutes, rate })) {
   if (!Number.isInteger(value) || value < 1) throw new Error(`--${name} must be a positive integer`);
 }
 
@@ -42,6 +51,10 @@ const dir = mkdtempSync(join(tmpdir(), "bench-tenancy-"));
 const file = join(dir, "bench.db");
 process.env.DATABASE_URL = `file:${file}`;
 process.env.DEPLOY_MODE = "self-host";
+// On "exit", so a run that crashes part-way does not leave its scratch database behind.
+process.on("exit", () => {
+  if (!values.keep) rmSync(dir, { recursive: true, force: true });
+});
 
 const { normalizeErrorSignature } = await import("@obs/shared");
 const { db } = await import("../db/client");
@@ -68,16 +81,20 @@ let total = 0;
 let storeMs = 0;
 
 for (let s = 0; s < services; s += 1) {
-  const service = `svc-${String(s).padStart(4, "0")}`;
+  // Round-robin: service s goes to project (s mod n) + 1, named by its index within that project.
+  const projectId = (s % projects) + 1;
+  const local = Math.floor(s / projects);
+  const service = `svc-${String(local).padStart(4, "0")}`;
   const rows: Row[] = [];
   for (let m = 0; m < minutes; m += 1) {
     const minuteStart = start + m * MINUTE;
     // Service 0 gets a fresh error burst in the last 3 minutes, so detection has real work.
-    const burst = s === 0 && m >= minutes - 3;
+    const burst = s === 0 && m >= minutes - 3; // svc-0000 of project 1 only
     for (let i = 0; i < rate; i += 1) {
       const error = burst ? i % 2 === 0 : (m * rate + i) % 50 === 0;
       const message = error ? `payment provider timeout after ${1000 + i} ms on order ${m * rate + i}` : `request served`;
       rows.push({
+        projectId,
         timestamp: new Date(minuteStart + Math.floor((i * MINUTE) / rate)),
         service,
         level: error ? "error" : "info",
@@ -109,16 +126,17 @@ sqlite.pragma("wal_checkpoint(TRUNCATE)");
 const bytes = statSync(file).size;
 const rollupRows = (sqlite.prepare("SELECT count(*) AS n FROM metrics_rollup").get() as { n: number }).n;
 const anomalies = (sqlite.prepare("SELECT count(*) AS n FROM anomalies").get() as { n: number }).n;
+// Same-named services must stay separate series: one per (project, service), never merged.
+const series = (sqlite.prepare("SELECT count(DISTINCT project_id || ':' || service) AS n FROM metrics_rollup").get() as { n: number }).n;
 sqlite.close();
 
 const fmt = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: 0 });
-console.log(`services ${services} | minutes ${minutes} | ${rate} lines/min/service`);
+console.log(`services ${services} | projects ${projects} | minutes ${minutes} | ${rate} lines/min/service`);
 console.log(`lines            ${fmt(total)}`);
 console.log(`store            ${fmt(storeMs)} ms  (${fmt(total / (storeMs / 1000))} lines/s, no HTTP)`);
-console.log(`rollup           ${fmt(rollupMs)} ms  (${fmt(rollupRows)} rollup rows)`);
+console.log(`rollup           ${fmt(rollupMs)} ms  (${fmt(rollupRows)} rollup rows, ${series} series)`);
 console.log(`detection, first ${fmt(firstMs)} ms  (${first.services.length} services judged, ${anomalies} anomalies)`);
 console.log(`detection, tick  ${fmt(steadyMs)} ms`);
 console.log(`database         ${fmt(bytes / 1024 / 1024)} MB  (${fmt(bytes / total)} B/line incl. rollups and indexes)`);
 
 if (values.keep) console.log(`kept at ${file}`);
-else rmSync(dir, { recursive: true, force: true });

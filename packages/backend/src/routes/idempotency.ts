@@ -21,6 +21,11 @@
  *     both miss. The client never has two posts in flight, so it does not
  *     produce that.
  *   - a request without the header behaves exactly as before.
+ *
+ * KEYS ARE PER PROJECT
+ * The route stores and looks up `idempotencyCacheKey(projectId, key)`, so a key
+ * one project used can never replay another project's response (which would
+ * leak its counts and silently drop its batch).
  */
 
 export const IDEMPOTENCY_TTL_MS = 10 * 60_000;
@@ -31,6 +36,11 @@ const KEY_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
 
 export function isValidIdempotencyKey(key: string): boolean {
   return KEY_PATTERN.test(key);
+}
+
+/** The cache key for a client's Idempotency-Key, namespaced by the project the credential resolved to. */
+export function idempotencyCacheKey(projectId: number, key: string): string {
+  return `${projectId}:${key}`;
 }
 
 export interface StoredResponse {

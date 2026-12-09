@@ -73,7 +73,6 @@ CREATE TABLE IF NOT EXISTS metrics_rollup (
   p95_ms integer DEFAULT 0 NOT NULL,
   p99_ms integer DEFAULT 0 NOT NULL
 );
-CREATE UNIQUE INDEX IF NOT EXISTS metrics_rollup_bucket_idx ON metrics_rollup (service, endpoint, bucket_start);
 
 CREATE TABLE IF NOT EXISTS anomalies (
   id text PRIMARY KEY NOT NULL,
@@ -147,6 +146,12 @@ export const migrations: readonly Migration[] = [
     name: "baseline",
     up(sqlite) {
       sqlite.exec(BASELINE);
+      // Pre-tenancy unique index, only on a pre-tenancy table: re-adopting a
+      // v5 database at user_version 0 (a .dump restore) holds two projects'
+      // same-named buckets, which this index would refuse. Migration 5 replaces it.
+      if (!hasColumn(sqlite, "metrics_rollup", "project_id")) {
+        sqlite.exec("CREATE UNIQUE INDEX IF NOT EXISTS metrics_rollup_bucket_idx ON metrics_rollup (service, endpoint, bucket_start)");
+      }
       // Databases pushed before Phase 4's pairing work lack this column.
       if (!hasColumn(sqlite, "hypotheses", "explains_the_failure")) {
         sqlite.exec("ALTER TABLE hypotheses ADD COLUMN explains_the_failure integer DEFAULT true NOT NULL");
@@ -187,11 +192,76 @@ export const migrations: readonly Migration[] = [
       sqlite.exec(
         "CREATE TABLE IF NOT EXISTS deploys (id text PRIMARY KEY NOT NULL, service text NOT NULL, sha text NOT NULL, environment text NOT NULL, deployed_at integer NOT NULL, created_at integer NOT NULL)",
       );
-      sqlite.exec("CREATE UNIQUE INDEX IF NOT EXISTS deploys_identity_idx ON deploys (service, sha, environment)");
+      // Same guard as the baseline's rollup index, for the same reason.
+      if (!hasColumn(sqlite, "deploys", "project_id")) {
+        sqlite.exec("CREATE UNIQUE INDEX IF NOT EXISTS deploys_identity_idx ON deploys (service, sha, environment)");
+      }
       sqlite.exec("CREATE INDEX IF NOT EXISTS deploys_service_time_idx ON deploys (service, deployed_at)");
     },
   },
+  {
+    /**
+     * Every row belongs to a project. Existing rows become project 1, the
+     * self-hosted project, so an upgraded install answers exactly as before.
+     *
+     * ADD COLUMN with a constant default only rewrites the table header, so
+     * it is instant at any size. There is no REFERENCES clause: projects live
+     * elsewhere, and SQLite refuses a foreign key with a non-null default
+     * while foreign_keys is on. The Drizzle columns declare NO default, so an
+     * insert that forgets the project fails to compile.
+     *
+     * Indexes lead with project_id, so two projects with the same service
+     * name are two series, never one. The unique indexes are what the rollup
+     * and deploy upserts conflict on; they change in the same commit as those
+     * upserts. Ties within an index still come back in rowid order, which the
+     * evidence sampler and the golden cases depend on.
+     *
+     * rollup_state stays one global row: one process rolls up every project.
+     *
+     * UPGRADING: unlike 2-4 this breaks the previous code. Its rollup upsert
+     * names the dropped (service, endpoint, bucket_start) index, so a
+     * `pnpm watch` or backend left running from before fails every rollup
+     * ("ON CONFLICT clause does not match") once any new process migrates the
+     * file. Stop them before upgrading and restart them after.
+     */
+    version: 5,
+    name: "projects",
+    up(sqlite) {
+      for (const table of TENANT_TABLES) {
+        if (!hasColumn(sqlite, table, "project_id")) {
+          sqlite.exec(`ALTER TABLE ${table} ADD COLUMN project_id integer DEFAULT 1 NOT NULL`);
+        }
+      }
+      sqlite.exec(`
+        DROP INDEX IF EXISTS logs_service_timestamp_idx;
+        CREATE INDEX IF NOT EXISTS logs_project_service_ts_idx ON logs (project_id, service, timestamp);
+        DROP INDEX IF EXISTS logs_signature_idx;
+        CREATE INDEX IF NOT EXISTS logs_project_signature_idx ON logs (project_id, service, error_signature);
+        DROP INDEX IF EXISTS metrics_rollup_bucket_idx;
+        CREATE UNIQUE INDEX IF NOT EXISTS metrics_rollup_project_bucket_idx ON metrics_rollup (project_id, service, endpoint, bucket_start);
+        DROP INDEX IF EXISTS anomalies_window_idx;
+        CREATE INDEX IF NOT EXISTS anomalies_project_window_idx ON anomalies (project_id, service, window_start);
+        DROP INDEX IF EXISTS deploys_identity_idx;
+        CREATE UNIQUE INDEX IF NOT EXISTS deploys_project_identity_idx ON deploys (project_id, service, sha, environment);
+        DROP INDEX IF EXISTS deploys_service_time_idx;
+        CREATE INDEX IF NOT EXISTS deploys_project_time_idx ON deploys (project_id, service, deployed_at);
+        CREATE INDEX IF NOT EXISTS llm_calls_project_time_idx ON llm_calls (project_id, created_at);
+      `);
+    },
+  },
 ];
+
+/** The tables whose rows belong to a project (rollup_state does not). */
+export const TENANT_TABLES = [
+  "logs",
+  "metrics_rollup",
+  "anomalies",
+  "correlations",
+  "hypotheses",
+  "llm_calls",
+  "alerts",
+  "deploys",
+] as const;
 
 export const LATEST_VERSION = migrations.at(-1)?.version ?? 0;
 

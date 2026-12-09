@@ -21,6 +21,7 @@ import { formatAge } from "@/lib/format";
 import { sendSnippets } from "@/lib/first-run";
 import { PRODUCT_NAME, REPO_URL } from "@/lib/product";
 import { getFunnel, getIngestStatus } from "@/lib/queries";
+import { pageScope } from "@/lib/scope";
 import { Mark } from "./shell";
 import { HeroField } from "./home/hero-field";
 import { HeroWindow } from "./home/hero-window";
@@ -36,7 +37,7 @@ type Instance =
 
 async function readInstance(now: Date): Promise<Instance> {
   try {
-    const [services, funnel] = await Promise.all([getIngestStatus(now), getFunnel()]);
+    const [services, funnel] = await Promise.all([getIngestStatus(pageScope(), now), getFunnel(pageScope())]);
     if (services.length === 0) return { kind: "no-logs" };
     return {
       kind: "live",

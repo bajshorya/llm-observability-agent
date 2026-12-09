@@ -25,19 +25,50 @@
  * called on it.
  */
 
+import { readFileSync } from "node:fs";
+import { dirname, isAbsolute, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseEnv } from "node:util";
 import Database from "better-sqlite3";
-import { drizzle, type BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
-import { databasePath } from "@obs/backend/src/db/path";
+import { drizzle } from "drizzle-orm/better-sqlite3";
+import { LATEST_VERSION } from "@obs/backend/src/db/migrate";
 import * as schema from "@obs/backend/src/db/schema";
+import type { Db } from "@obs/backend/src/db/types";
 
-type Db = BetterSQLite3Database<typeof schema>;
+/**
+ * The same file the backend opens, resolved WITHOUT importing `backend/src/env`
+ * (or `db/path`, which imports it): env.ts validates the whole backend config
+ * and exits the process on any invalid variable, and the dashboard (and the MCP
+ * server, which reuses this file) needs one value. `import-graph.test.ts` keeps it out. Same rules as env.ts: the
+ * process environment wins, then `.env` at the repo root, then the default;
+ * relative paths resolve against the repo root, not cwd.
+ */
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 
-/** The file is not there yet: the backend has not started. The home page treats this as a first-run state, not a failure. */
+function readDatabaseUrl(): string {
+  const fromProcess = process.env.DATABASE_URL?.trim();
+  if (fromProcess) return fromProcess;
+  try {
+    const fromFile = parseEnv(readFileSync(resolve(REPO_ROOT, ".env"), "utf8")).DATABASE_URL?.trim();
+    if (fromFile) return fromFile;
+  } catch {
+    // No .env: the default applies.
+  }
+  return "file:./data/dev.db";
+}
+
+function resolveDatabasePath(): string {
+  const raw = readDatabaseUrl().replace(/^file:/, "");
+  return isAbsolute(raw) ? raw : resolve(REPO_ROOT, raw);
+}
+
+/** The file is not there yet, or predates this version: the backend has not (re)started. Pages treat this as a first-run state, not a failure. */
 export class NoDatabaseError extends Error {}
 
 const globalForDb = globalThis as unknown as { obsDashboardDb?: Db };
 
 function open(): Db {
+  const databasePath = resolveDatabasePath();
   let sqlite: Database.Database;
   try {
     sqlite = new Database(databasePath, { readonly: true, fileMustExist: true });
@@ -46,6 +77,16 @@ function open(): Db {
       `No database at ${databasePath}. Start the backend (\`pnpm backend\`) or run any pnpm command ` +
         "once to create it, or point DATABASE_URL at an existing one.",
       { cause: error },
+    );
+  }
+  // Read-only, so it cannot migrate: a file from before an upgrade would fail
+  // every query on a missing column. The backend upgrades it on its next open.
+  const version = sqlite.pragma("user_version", { simple: true }) as number;
+  if (version < LATEST_VERSION) {
+    sqlite.close();
+    throw new NoDatabaseError(
+      `The database at ${databasePath} is at schema version ${version}; this dashboard needs ${LATEST_VERSION}. ` +
+        "Run `pnpm backend` (or any backend command) once to upgrade it.",
     );
   }
   sqlite.pragma("busy_timeout = 5000");

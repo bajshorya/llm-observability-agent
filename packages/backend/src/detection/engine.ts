@@ -14,14 +14,21 @@
  * The window ends at the most recent closed minute PRESENT IN THE ROLLUPS,
  * not at `Date.now()`. That way detection and the rollup worker cannot disagree
  * about where "now" is — otherwise a slow rollup would make every run examine a
- * window with no data in it.
+ * window with no data in it. It is chosen PER PROJECT, from that project's own
+ * newest rollup, so one project's fresh traffic never slides another project's
+ * window past its data. Self-hosted there is one project and this is the
+ * newest minute anywhere, as it always was.
  *
  *   window   = the 5 minutes before that point
  *   baseline = the 60 minutes before the window, with a 1-minute gap so the
  *              window's own data cannot leak into the baseline it is judged
  *              against and quietly raise its own bar
  *
- * PER SERVICE, IN ORDER
+ * PER (PROJECT, SERVICE), IN ORDER
+ * A service name is unique only within its project, so every read below is
+ * filtered by both, and so is the merge lookup: two projects that both run an
+ * "api" never share a baseline, a signature history or an anomaly.
+ *
  *   1. Load the baseline. If under 30 minutes exist, SKIP and say so — on a
  *      service with no history every signature is novel and every number
  *      unusual, so running detectors early produces a burst of meaningless
@@ -51,7 +58,7 @@
  *
  * SILENCE IS A SEPARATE PASS, AND IT RUNS FIRST
  * Before the per-service loop, `runSilenceDetection` asks how long since each
- * service was last heard from, against the WALL CLOCK. It is the only part of
+ * (project, service) was last heard from, against the WALL CLOCK. It is the only part of
  * Tier 1 that reads the clock, and the reason is in its own comment. A service
  * it finds silent is skipped by the loop: its window is stale data, and
  * re-judging it every run kept a dead service's incident "firing" forever.
@@ -63,7 +70,7 @@
  */
 
 import { and, count, desc, eq, gte, inArray, isNotNull, lt, lte, max } from "drizzle-orm";
-import type { AnomalyTrigger, TriggerKind } from "@obs/shared";
+import type { AnomalyTrigger, ProjectScope, TriggerKind } from "@obs/shared";
 import { db } from "../db/client";
 import { anomalies, logs, metricsRollup } from "../db/schema";
 import { detectionConfig, type DetectionConfig } from "./config";
@@ -83,6 +90,8 @@ const SERVICE_LEVEL = "";
 export type DetectionAction = "created" | "extended" | "none";
 
 export interface ServiceDetectionResult {
+  /** The project this service belongs to; a service name alone is not unique. */
+  projectId: number;
   service: string;
   windowStart: Date;
   windowEnd: Date;
@@ -101,6 +110,11 @@ export interface ServiceDetectionResult {
 }
 
 export interface DetectionRunResult {
+  /**
+   * Each project is judged over its own window (on each service result). This
+   * top-level pair is the NEWEST project's window, kept for the CLIs that print
+   * one line; with one project it is that project's window, as before.
+   */
   windowStart: Date;
   windowEnd: Date;
   services: ServiceDetectionResult[];
@@ -110,6 +124,11 @@ export interface DetectionRunResult {
 
 function floorToMinute(ms: number): number {
   return Math.floor(ms / MINUTE_MS) * MINUTE_MS;
+}
+
+/** In-memory identity of a service. The project leads and is all digits, so the first ":" ends it. */
+function serviceKey(projectId: number, service: string): string {
+  return `${projectId}:${service}`;
 }
 
 /** Collapse raw error rows into per-signature counts with one sample message. */
@@ -134,6 +153,7 @@ function collectSignatures(
 }
 
 async function loadWindowStats(
+  projectId: number,
   service: string,
   windowStart: Date,
   windowEnd: Date,
@@ -148,6 +168,7 @@ async function loadWindowStats(
     .from(metricsRollup)
     .where(
       and(
+        eq(metricsRollup.projectId, projectId),
         eq(metricsRollup.service, service),
         eq(metricsRollup.endpoint, SERVICE_LEVEL),
         gte(metricsRollup.bucketStart, windowStart),
@@ -160,6 +181,7 @@ async function loadWindowStats(
     .from(logs)
     .where(
       and(
+        eq(logs.projectId, projectId),
         eq(logs.service, service),
         isNotNull(logs.errorSignature),
         gte(logs.timestamp, windowStart),
@@ -185,6 +207,7 @@ async function loadWindowStats(
 }
 
 async function loadBaselineStats(
+  projectId: number,
   service: string,
   baselineStart: Date,
   baselineEnd: Date,
@@ -197,6 +220,7 @@ async function loadBaselineStats(
     .from(metricsRollup)
     .where(
       and(
+        eq(metricsRollup.projectId, projectId),
         eq(metricsRollup.service, service),
         eq(metricsRollup.endpoint, SERVICE_LEVEL),
         gte(metricsRollup.bucketStart, baselineStart),
@@ -204,11 +228,13 @@ async function loadBaselineStats(
       ),
     );
 
+  // Per project: another project's history must never make this one's new error look "seen before".
   const signatureRows = await db
     .selectDistinct({ errorSignature: logs.errorSignature })
     .from(logs)
     .where(
       and(
+        eq(logs.projectId, projectId),
         eq(logs.service, service),
         isNotNull(logs.errorSignature),
         gte(logs.timestamp, baselineStart),
@@ -270,8 +296,10 @@ const MERGEABLE_STATUSES = ["open", "dismissed", "correlated", "diagnosed"] as c
  * anomaly each time, a recent anomaly whose window ended within the merge gap
  * is extended. Without this a ten-minute outage would produce a wall of
  * near-identical anomalies — and later, a duplicated LLM call for each one.
+ * Only the same project's anomalies are candidates for the merge.
  */
 async function persistAnomaly(
+  projectId: number,
   service: string,
   windowStart: Date,
   windowEnd: Date,
@@ -290,6 +318,7 @@ async function persistAnomaly(
     .from(anomalies)
     .where(
       and(
+        eq(anomalies.projectId, projectId),
         eq(anomalies.service, service),
         inArray(anomalies.status, [...MERGEABLE_STATUSES]),
         gte(anomalies.windowEnd, mergeCutoff),
@@ -320,7 +349,7 @@ async function persistAnomaly(
         triggers: mergeTriggers(openAnomaly.triggers, triggers),
         detectedAt: new Date(),
       })
-      .where(eq(anomalies.id, openAnomaly.id));
+      .where(and(eq(anomalies.id, openAnomaly.id), eq(anomalies.projectId, projectId)));
 
     const addedKinds = triggers.map((t) => t.kind).filter((kind) => !knownKinds.has(kind));
     return { action: "extended", anomalyId: openAnomaly.id, addedKinds };
@@ -330,6 +359,7 @@ async function persistAnomaly(
     .insert(anomalies)
     .values({
       detectedAt: new Date(),
+      projectId,
       windowStart,
       windowEnd,
       service,
@@ -343,112 +373,135 @@ async function persistAnomaly(
 }
 
 /**
- * Run detection across every service that has rollup data.
+ * Run detection across every (project, service) that has rollup data.
  *
- * The window ends at the most recent *closed* minute present in the rollups
- * rather than at `Date.now()`, so detection and the rollup worker cannot
- * disagree about where "now" is.
+ * Each project's window ends at the most recent *closed* minute present in
+ * THAT project's rollups rather than at `Date.now()`, so detection and the
+ * rollup worker cannot disagree about where "now" is. `scope` narrows the run
+ * to one project; without it every project is judged (self-hosted: project 1).
  */
 export async function runDetection(
-  options: { config?: DetectionConfig; now?: Date; skipSilence?: boolean } = {},
+  options: { config?: DetectionConfig; now?: Date; skipSilence?: boolean; scope?: ProjectScope } = {},
 ): Promise<DetectionRunResult> {
   const config = options.config ?? detectionConfig;
-
-  const [latest] = await db
-    .select({ value: max(metricsRollup.bucketStart) })
-    .from(metricsRollup);
-
-  const latestBucket = latest?.value;
-  const windowEndMs = latestBucket
-    ? latestBucket.getTime() + MINUTE_MS
-    : floorToMinute(options.now?.getTime() ?? Date.now());
-
-  const windowEnd = new Date(windowEndMs);
-  const windowStart = new Date(windowEndMs - config.windowMinutes * MINUTE_MS);
-  const baselineEnd = new Date(windowStart.getTime() - config.baselineGapMinutes * MINUTE_MS);
-  const baselineStart = new Date(baselineEnd.getTime() - config.baselineMinutes * MINUTE_MS);
-
-  const serviceRows = await db
-    .selectDistinct({ service: metricsRollup.service })
-    .from(metricsRollup)
-    .where(gte(metricsRollup.bucketStart, baselineStart));
+  const scopeId = options.scope?.projectId;
 
   /**
    * Silence first, and silent services are skipped below.
    *
-   * The window above ends at the newest rollup ANYWHERE. When every service
-   * has stopped logging, that rollup is the dead service's own last minute, so
-   * the detectors re-examined the same frozen five minutes on every run and
-   * kept "extending" an incident from data that would never change — an
-   * outage reported as ongoing errors long after there were no requests at all.
-   * Once a service is silent, silence is the finding; its stale window is not.
+   * A project's window ends at its newest rollup. When every service of a
+   * project has stopped logging, that rollup is the dead service's own last
+   * minute, so the detectors re-examined the same frozen five minutes on every
+   * run and kept "extending" an incident from data that would never change —
+   * an outage reported as ongoing errors long after there were no requests at
+   * all. Once a service is silent, silence is the finding; its stale window is
+   * not. Keyed by project too: project B's "api" going quiet must not skip A's.
    */
   const silent = options.skipSilence
     ? []
-    : await runSilenceDetection(options.now ?? new Date(), config);
-  const silentServices = new Set(silent.map((result) => result.service));
+    : await runSilenceDetection(options.now ?? new Date(), config, scopeId);
+  const silentServices = new Set(silent.map((result) => serviceKey(result.projectId, result.service)));
+
+  // One anchor per project, for every project even when scoped: the staleness
+  // bound below is measured against the newest project's data.
+  // instance-wide: enumerates projects; each is then judged only on its own rows.
+  const anchors = await db
+    .select({ projectId: metricsRollup.projectId, latest: max(metricsRollup.bucketStart) })
+    .from(metricsRollup)
+    .groupBy(metricsRollup.projectId)
+    .orderBy(metricsRollup.projectId);
+
+  /**
+   * A project whose newest rollup lags the newest project's by more than the
+   * silence lookback is dead, not late: past that point silence no longer
+   * judges it, and its frozen last window would be re-judged and "extended"
+   * forever. The old instance-wide anchor dropped such a project by sliding
+   * past it; this keeps that. Measured against data, not the clock, so a
+   * single-project database with pinned old traffic is judged as before.
+   */
+  const newestMs = Math.max(...anchors.map((a) => a.latest?.getTime() ?? Number.NEGATIVE_INFINITY));
+  const staleBeforeMs = newestMs - config.silence.maxLookbackMinutes * MINUTE_MS;
+
+  // With no rollups at all there is no project to judge; the top-level window
+  // falls back to the clock, as it always did, so the CLI has a line to print.
+  const fallbackEndMs = floorToMinute(options.now?.getTime() ?? Date.now());
+  let topWindowEndMs: number | null = null;
 
   const results: ServiceDetectionResult[] = [];
 
-  for (const { service } of serviceRows) {
-    if (silentServices.has(service)) {
-      results.push({
+  for (const { projectId, latest } of anchors) {
+    if (!latest || latest.getTime() < staleBeforeMs) continue;
+    if (scopeId !== undefined && projectId !== scopeId) continue;
+    const windowEndMs = latest.getTime() + MINUTE_MS;
+    if (topWindowEndMs === null || windowEndMs > topWindowEndMs) topWindowEndMs = windowEndMs;
+
+    const windowEnd = new Date(windowEndMs);
+    const windowStart = new Date(windowEndMs - config.windowMinutes * MINUTE_MS);
+    const baselineEnd = new Date(windowStart.getTime() - config.baselineGapMinutes * MINUTE_MS);
+    const baselineStart = new Date(baselineEnd.getTime() - config.baselineMinutes * MINUTE_MS);
+
+    const serviceRows = await db
+      .selectDistinct({ service: metricsRollup.service })
+      .from(metricsRollup)
+      .where(and(eq(metricsRollup.projectId, projectId), gte(metricsRollup.bucketStart, baselineStart)));
+
+    for (const { service } of serviceRows) {
+      const base = { projectId, service, windowStart, windowEnd };
+
+      if (silentServices.has(serviceKey(projectId, service))) {
+        results.push({
+          ...base,
+          triggers: [],
+          action: "none",
+          anomalyId: null,
+          addedKinds: [],
+          skippedReason: "silent — judged by service_silent, not by a stale window",
+        });
+        continue;
+      }
+
+      const baseline = await loadBaselineStats(projectId, service, baselineStart, baselineEnd);
+
+      if (baseline.minutes < config.minBaselineMinutes) {
+        results.push({
+          ...base,
+          triggers: [],
+          action: "none",
+          anomalyId: null,
+          addedKinds: [],
+          skippedReason: `only ${baseline.minutes} min of baseline (need ${config.minBaselineMinutes})`,
+        });
+        continue;
+      }
+
+      const window = await loadWindowStats(projectId, service, windowStart, windowEnd);
+      const triggers = runDetectors(window, baseline, config);
+
+      if (triggers.length === 0) {
+        results.push({ ...base, triggers: [], action: "none", anomalyId: null, addedKinds: [] });
+        continue;
+      }
+
+      const { action, anomalyId, addedKinds } = await persistAnomaly(
+        projectId,
         service,
         windowStart,
         windowEnd,
-        triggers: [],
-        action: "none",
-        anomalyId: null,
-        addedKinds: [],
-        skippedReason: "silent — judged by service_silent, not by a stale window",
-      });
-      continue;
+        triggers,
+        config,
+      );
+
+      results.push({ ...base, triggers, action, anomalyId, addedKinds });
     }
-
-    const baseline = await loadBaselineStats(service, baselineStart, baselineEnd);
-
-    if (baseline.minutes < config.minBaselineMinutes) {
-      results.push({
-        service,
-        windowStart,
-        windowEnd,
-        triggers: [],
-        action: "none",
-        anomalyId: null,
-        addedKinds: [],
-        skippedReason: `only ${baseline.minutes} min of baseline (need ${config.minBaselineMinutes})`,
-      });
-      continue;
-    }
-
-    const window = await loadWindowStats(service, windowStart, windowEnd);
-    const triggers = runDetectors(window, baseline, config);
-
-    if (triggers.length === 0) {
-      results.push({
-        service,
-        windowStart,
-        windowEnd,
-        triggers: [],
-        action: "none",
-        anomalyId: null,
-        addedKinds: [],
-      });
-      continue;
-    }
-
-    const { action, anomalyId, addedKinds } = await persistAnomaly(
-      service,
-      windowStart,
-      windowEnd,
-      triggers,
-      config,
-    );
-
-    results.push({ service, windowStart, windowEnd, triggers, action, anomalyId, addedKinds });
   }
 
-  return { windowStart, windowEnd, services: results, silent };
+  const topEndMs = topWindowEndMs ?? fallbackEndMs;
+  return {
+    windowStart: new Date(topEndMs - config.windowMinutes * MINUTE_MS),
+    windowEnd: new Date(topEndMs),
+    services: results,
+    silent,
+  };
 }
 
 /**
@@ -473,18 +526,25 @@ export async function runDetection(
 async function runSilenceDetection(
   now: Date,
   config: DetectionConfig,
+  scopeId?: number,
 ): Promise<ServiceDetectionResult[]> {
   const lookbackStart = new Date(now.getTime() - config.silence.maxLookbackMinutes * MINUTE_MS);
 
+  // Grouped by (project, service): every project, unless the run is scoped to one.
   const lastSeenRows = await db
-    .select({ service: logs.service, lastSeenAt: max(logs.timestamp) })
+    .select({ projectId: logs.projectId, service: logs.service, lastSeenAt: max(logs.timestamp) })
     .from(logs)
-    .where(gte(logs.timestamp, lookbackStart))
-    .groupBy(logs.service);
+    .where(
+      and(
+        gte(logs.timestamp, lookbackStart),
+        scopeId === undefined ? undefined : eq(logs.projectId, scopeId),
+      ),
+    )
+    .groupBy(logs.projectId, logs.service);
 
   const results: ServiceDetectionResult[] = [];
 
-  for (const { service, lastSeenAt } of lastSeenRows) {
+  for (const { projectId, service, lastSeenAt } of lastSeenRows) {
     if (!lastSeenAt) continue;
 
     const baselineStart = new Date(
@@ -495,6 +555,7 @@ async function runSilenceDetection(
       .from(logs)
       .where(
         and(
+          eq(logs.projectId, projectId),
           eq(logs.service, service),
           gte(logs.timestamp, baselineStart),
           lte(logs.timestamp, lastSeenAt),
@@ -517,6 +578,7 @@ async function runSilenceDetection(
     const windowStart = new Date(floorToMinute(lastSeenAt.getTime()));
     const windowEnd = new Date(floorToMinute(now.getTime()));
     const { action, anomalyId, addedKinds } = await persistAnomaly(
+      projectId,
       service,
       windowStart,
       windowEnd,
@@ -524,7 +586,7 @@ async function runSilenceDetection(
       config,
     );
 
-    results.push({ service, windowStart, windowEnd, triggers: [trigger], action, anomalyId, addedKinds });
+    results.push({ projectId, service, windowStart, windowEnd, triggers: [trigger], action, anomalyId, addedKinds });
   }
 
   return results;

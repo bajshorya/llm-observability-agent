@@ -140,6 +140,7 @@ function reportOutcome(outcome: CorrelationOutcome): void {
 }
 
 async function printStats(): Promise<void> {
+  // instance-wide: `--stats` reports the whole install, every project.
   const funnel = await correlationFunnel();
 
   console.log("Correlation funnel:");
@@ -189,6 +190,7 @@ async function main(): Promise<void> {
 
   if (values.preview) {
     // Defaults to the latest real incident; `--anomaly` picks a specific one.
+    // instance-wide: an anomaly id is unique across projects; with none, the newest of any.
     const prompt = await previewCorrelationPrompt(values.anomaly, shared);
     console.log(
       prompt ??
@@ -212,6 +214,7 @@ async function main(): Promise<void> {
   }
 
   const provider = providerName ? createProvider(providerName) : createProvider();
+  // instance-wide: the operator correlates pending incidents of every project.
   const result = await correlateAnomalies({
     provider,
     limit,
@@ -222,6 +225,7 @@ async function main(): Promise<void> {
   console.log(`Provider: ${result.provider} (${result.model})`);
 
   if (result.outcomes.length === 0) {
+    // instance-wide: explains the empty result for the whole install.
     const total = await realIncidentCount();
     console.log(
       total === 0

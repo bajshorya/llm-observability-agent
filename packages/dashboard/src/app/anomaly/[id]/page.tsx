@@ -30,7 +30,9 @@
 import Link from "next/link";
 import { Shell } from "../../shell";
 import { notFound } from "next/navigation";
-import { renderContextForAnomaly } from "@obs/backend/src/classification/classify";
+import { renderContextForAnomaly } from "@obs/backend/src/classification/evidence";
+import { db } from "@/lib/db";
+import { pageScope } from "@/lib/scope";
 import { chartRange, minuteGrid } from "@/lib/chart";
 import {
   getAlerts,
@@ -50,7 +52,9 @@ export const dynamic = "force-dynamic";
 
 export default async function AnomalyPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const anomaly = await getAnomaly(id);
+  const scope = pageScope();
+  // Null for an unknown id AND for another project's id: both are a 404.
+  const anomaly = await getAnomaly(scope, id);
   if (!anomaly) notFound();
 
   const range = chartRange(anomaly.windowStart, anomaly.windowEnd, {
@@ -60,15 +64,16 @@ export default async function AnomalyPage({ params }: { params: Promise<{ id: st
   });
 
   const [correlation, hypothesis, calls, sample, alertRows, rollups, rendered] = await Promise.all([
-    getCorrelation(anomaly.id),
-    getHypothesis(anomaly.id),
-    getLlmCalls(anomaly.id),
-    getWindowSample(anomaly.service, anomaly.windowStart, anomaly.windowEnd),
-    getAlerts(anomaly.id),
-    getSeries(anomaly.service, range.from, range.to),
+    getCorrelation(scope, anomaly.id),
+    getHypothesis(scope, anomaly.id),
+    getLlmCalls(scope, anomaly.id),
+    getWindowSample(scope, anomaly.service, anomaly.windowStart, anomaly.windowEnd),
+    getAlerts(scope, anomaly.id),
+    getSeries(scope, anomaly.service, range.from, range.to),
     // Rebuilt from the same pure renderer the pipeline uses, so the page cannot
-    // show a packet the model never saw.
-    renderContextForAnomaly(anomaly.id).catch(() => null),
+    // show a packet the model never saw. Through the dashboard's READ-ONLY
+    // handle: classify.ts would open the backend's writable, migrating one.
+    renderContextForAnomaly(db, scope, anomaly.id).catch(() => null),
   ]);
 
   const band = severityClass(anomaly.severity, anomaly.isRealIncident);

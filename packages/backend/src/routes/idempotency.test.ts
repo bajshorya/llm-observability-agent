@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { IdempotencyCache, isValidIdempotencyKey } from "./idempotency";
+import { IdempotencyCache, idempotencyCacheKey, isValidIdempotencyKey } from "./idempotency";
 
 const response = (accepted: number) => ({ status: 202, body: { accepted, rejected: 0, errors: [] } });
 
@@ -25,6 +25,16 @@ describe("IdempotencyCache", () => {
     expect(cache.size).toBe(3);
     expect(cache.get("a".repeat(16), 1)).toBeNull();
     expect(cache.get("d".repeat(16), 1)).not.toBeNull();
+  });
+});
+
+describe("idempotencyCacheKey", () => {
+  it("does not replay a key used in project 1 for project 2", () => {
+    const cache = new IdempotencyCache();
+    const key = "5f2b8c1e-8a4d-4f0e-9b6a-1c2d3e4f5a6b";
+    cache.set(idempotencyCacheKey(1, key), response(7), 0);
+    expect(cache.get(idempotencyCacheKey(1, key), 1)).toEqual(response(7));
+    expect(cache.get(idempotencyCacheKey(2, key), 1)).toBeNull();
   });
 });
 

@@ -46,6 +46,7 @@ async function main(): Promise<void> {
     rollupDays: values["rollup-days"] === undefined ? env.ROLLUP_RETENTION_DAYS : Number(values["rollup-days"]),
   };
 
+  // instance-wide: an operator command; it prunes every project, each per (project, service).
   const result = await pruneOldData({ policy, dryRun: values["dry-run"] ?? false });
   const verb = result.dryRun ? "would delete" : "deleted";
   const when = (date: Date | null) => (date ? `older than ${date.toISOString()}` : "kept forever");

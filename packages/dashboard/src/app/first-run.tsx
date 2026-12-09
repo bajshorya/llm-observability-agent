@@ -19,8 +19,8 @@ export function NoDatabase() {
       <meta httpEquiv="refresh" content={REFRESH_SECONDS} />
       <h2>Waiting for the backend</h2>
       <p>
-        There is no database yet. The backend creates it when it starts, and this page checks every few
-        seconds, so it will fill in on its own:
+        There is no database yet, or it is from an older version. The backend creates or upgrades it when
+        it starts, and this page checks every few seconds, so it will fill in on its own:
       </p>
       <pre>{`pnpm backend          # from a checkout
 docker compose up     # or the whole stack`}</pre>

@@ -55,6 +55,14 @@
  * When `INGEST_API_KEY` is set, a request without `Authorization: Bearer <key>`
  * is a 401 from an `onRequest` hook, before the body is even read. Unset, ingest is open. routes/auth.ts.
  *
+ * PROJECTS
+ * The same hook decides which project the request writes to, from the
+ * credential and never from the body, and sets `request.projectId`. Every row
+ * stored carries it, and idempotency keys are namespaced by it. Self-hosted,
+ * that is always project 1 (`ingestProjectFor` in routes/auth.ts); the hosted
+ * phase swaps in a key lookup there and nothing here changes. The project is
+ * never written into the service name or the message.
+ *
  * Inserts are chunked at 250 rows to stay well under SQLite's bound-parameter
  * limit per statement.
  */
@@ -73,9 +81,16 @@ import {
 import { db } from "../db/client";
 import { logs, type NewLogRow } from "../db/schema";
 import { env } from "../env";
-import { isIngestAuthorized } from "./auth";
+import { ingestProjectFor } from "./auth";
 import { otlpLogsToEntries } from "./otlp";
-import { IdempotencyCache, isValidIdempotencyKey } from "./idempotency";
+import { IdempotencyCache, idempotencyCacheKey, isValidIdempotencyKey } from "./idempotency";
+
+declare module "fastify" {
+  interface FastifyRequest {
+    /** Set by `requireKey` from the credential; read by every write route. */
+    projectId: number;
+  }
+}
 import { batchStatus } from "./batch-status";
 
 /** How far ahead of this server's clock a timestamp may be. See the header. */
@@ -115,79 +130,87 @@ function describeIssue(error: z.ZodError): string {
 /**
  * `onRequest`, not the handler: it runs before Fastify reads and parses the
  * body, so an unauthenticated client cannot make the server parse up to
- * 16 MB of JSON just to be told no.
+ * 16 MB of JSON just to be told no. It also resolves the request's project
+ * from the same credential, so no handler can run without one.
  */
 export const requireKey = async (request: FastifyRequest, reply: FastifyReply) => {
-  if (!isIngestAuthorized(request.headers.authorization, env.INGEST_API_KEY)) {
+  const projectId = ingestProjectFor(request.headers.authorization, env.INGEST_API_KEY);
+  if (projectId === null) {
     return reply.code(401).send({
       error: "unauthorized",
       message: "This endpoint requires Authorization: Bearer <INGEST_API_KEY>.",
     });
   }
+  request.projectId = projectId;
 };
+
+/**
+ * Validates, sanitises and stores raw entries into one project; shared by
+ * `/ingest` and OTLP `/v1/logs`. Exported so a test can write two projects'
+ * traffic without HTTP. `projectId` must come from the credential.
+ */
+export async function storeEntries(projectId: number, entries: unknown[]): Promise<IngestResult> {
+  const latestAllowed = Date.now() + MAX_FUTURE_SKEW_MS;
+  const rows: NewLogRow[] = [];
+  const errors: IngestResult["errors"] = [];
+
+  /**
+   * Partial success on purpose. One malformed entry in a batch of 500
+   * should not cost us the other 499 — we take what is valid and report
+   * precisely what was not.
+   */
+  entries.forEach((raw, index) => {
+    const parsed = logEntrySchema.safeParse(raw);
+
+    if (!parsed.success) {
+      if (errors.length < MAX_REPORTED_ERRORS) {
+        errors.push({ index, reason: describeIssue(parsed.error) });
+      }
+      return;
+    }
+
+    const entry = parsed.data;
+    if (entry.timestamp.getTime() > latestAllowed) {
+      if (errors.length < MAX_REPORTED_ERRORS) {
+        errors.push({
+          index,
+          reason: "timestamp: more than 5 minutes in the future — check the sender's clock and units",
+        });
+      }
+      return;
+    }
+
+    const message = stripInvisible(entry.message);
+    if (message.trim() === "") {
+      if (errors.length < MAX_REPORTED_ERRORS) {
+        errors.push({ index, reason: "message: nothing visible left once control characters are removed" });
+      }
+      return;
+    }
+
+    rows.push({
+      projectId,
+      timestamp: entry.timestamp,
+      service: entry.service,
+      level: entry.level,
+      message,
+      errorSignature: hasErrorSignature(entry.level) ? normalizeErrorSignature(message) : null,
+      metadata: sanitizeMetadata(entry.metadata),
+    });
+  });
+
+  if (rows.length > 0) {
+    for (let i = 0; i < rows.length; i += INSERT_CHUNK_SIZE) {
+      await db.insert(logs).values(rows.slice(i, i + INSERT_CHUNK_SIZE));
+    }
+  }
+
+  const rejected = entries.length - rows.length;
+  return { accepted: rows.length, rejected, errors };
+}
 
 export function registerIngestRoute(app: FastifyInstance): void {
   const seen = new IdempotencyCache();
-
-  /** Validates, sanitises and stores raw entries; shared by `/ingest` and OTLP `/v1/logs`. */
-  const storeEntries = async (entries: unknown[]): Promise<IngestResult> => {
-    const latestAllowed = Date.now() + MAX_FUTURE_SKEW_MS;
-    const rows: NewLogRow[] = [];
-    const errors: IngestResult["errors"] = [];
-
-    /**
-     * Partial success on purpose. One malformed entry in a batch of 500
-     * should not cost us the other 499 — we take what is valid and report
-     * precisely what was not.
-     */
-    entries.forEach((raw, index) => {
-      const parsed = logEntrySchema.safeParse(raw);
-
-      if (!parsed.success) {
-        if (errors.length < MAX_REPORTED_ERRORS) {
-          errors.push({ index, reason: describeIssue(parsed.error) });
-        }
-        return;
-      }
-
-      const entry = parsed.data;
-      if (entry.timestamp.getTime() > latestAllowed) {
-        if (errors.length < MAX_REPORTED_ERRORS) {
-          errors.push({
-            index,
-            reason: "timestamp: more than 5 minutes in the future — check the sender's clock and units",
-          });
-        }
-        return;
-      }
-
-      const message = stripInvisible(entry.message);
-      if (message.trim() === "") {
-        if (errors.length < MAX_REPORTED_ERRORS) {
-          errors.push({ index, reason: "message: nothing visible left once control characters are removed" });
-        }
-        return;
-      }
-
-      rows.push({
-        timestamp: entry.timestamp,
-        service: entry.service,
-        level: entry.level,
-        message,
-        errorSignature: hasErrorSignature(entry.level) ? normalizeErrorSignature(message) : null,
-        metadata: sanitizeMetadata(entry.metadata),
-      });
-    });
-
-    if (rows.length > 0) {
-      for (let i = 0; i < rows.length; i += INSERT_CHUNK_SIZE) {
-        await db.insert(logs).values(rows.slice(i, i + INSERT_CHUNK_SIZE));
-      }
-    }
-
-    const rejected = entries.length - rows.length;
-    return { accepted: rows.length, rejected, errors };
-  };
 
   app.post("/ingest", { onRequest: requireKey }, async (request, reply) => {
     const rawKey = request.headers["idempotency-key"];
@@ -198,8 +221,10 @@ export function registerIngestRoute(app: FastifyInstance): void {
         message: "Idempotency-Key must be 16-128 characters of letters, digits, '-' or '_'.",
       });
     }
-    if (key !== null) {
-      const previous = seen.get(key, Date.now());
+    // Namespaced, so one project's key never replays another project's response.
+    const cacheKey = key === null ? null : idempotencyCacheKey(request.projectId, key);
+    if (cacheKey !== null) {
+      const previous = seen.get(cacheKey, Date.now());
       if (previous) {
         return reply.code(previous.status).header("idempotent-replay", "true").send(previous.body);
       }
@@ -214,11 +239,11 @@ export function registerIngestRoute(app: FastifyInstance): void {
       });
     }
 
-    const result = await storeEntries(envelope.data.entries);
+    const result = await storeEntries(request.projectId, envelope.data.entries);
 
     // 207: some did not make it. 400: none did (a 2xx would hide a wholly bad batch).
     const status = batchStatus(result.accepted, result.rejected);
-    if (key !== null) seen.set(key, { status, body: result }, Date.now());
+    if (cacheKey !== null) seen.set(cacheKey, { status, body: result }, Date.now());
     return reply.code(status).send(result);
   });
 
@@ -239,7 +264,7 @@ export function registerIngestRoute(app: FastifyInstance): void {
     }
     if (entries.length === 0) return reply.code(200).send({});
 
-    const result = await storeEntries(entries);
+    const result = await storeEntries(request.projectId, entries);
     if (result.rejected === 0) return reply.code(200).send({});
     return reply.code(200).send({
       partialSuccess: {

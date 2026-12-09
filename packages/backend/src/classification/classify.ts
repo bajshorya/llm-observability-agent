@@ -20,22 +20,17 @@
  * Keying off them means an anomaly is never classified twice however its status
  * later changes — which is what makes `pnpm classify` safe to run on a loop.
  *
- * FIVE QUERIES PER ANOMALY, RUN IN PARALLEL
- *   loadMetrics          totals — percentiles from rollups, counts from logs
- *   loadTimeline         the window minute by minute
- *   loadEndpointMetrics  per-path latency and error counts
- *   loadSignatures       error signatures grouped with counts, in SQL
- *   loadLogLines         raw lines, error/warn and info separately
+ * WHERE THE EVIDENCE COMES FROM
+ * `evidence.ts` loads and renders the packet (its five queries, the counts
+ * from raw logs, the row scan caps). It takes the database handle as a
+ * parameter so the dashboard can rebuild the same packet on its own read-only
+ * connection; this file passes its own writable `db`.
  *
- * THE ONE DELIBERATE DEPARTURE FROM "DETECTION READS AGGREGATES"
- * Counts come from the raw log table, not the rollups. The rollup worker
- * resumes from its last written bucket, so logs arriving for an
- * already-aggregated minute leave that bucket stale. Tier 1 tolerates it — it
- * compares shapes, and an understated count still clears a 3σ bar. A prompt
- * cannot: telling a model "67 errors" directly above a signature table listing
- * 351 occurrences hands it contradictory evidence and invites it to reconcile
- * the two by guessing. That is not hypothetical; it was observed. Two indexed
- * queries are worth the correctness.
+ * PROJECTS
+ * Every anomaly belongs to one project, and its evidence is read from that
+ * project only (evidence.ts). The pending queue spans all projects unless
+ * `projectId` is given; each row's own `projectId` scopes everything done to
+ * it, including the writes below.
  *
  * A FIELD THAT WAS BEING THROWN AWAY
  * `affectedArea` is persisted as of Phase 3. The classifier had produced it
@@ -55,60 +50,32 @@
  * and is picked up next time. That is right for the most likely cause — a
  * free-tier quota that resets in an hour. `limit` defaults to 10 so a backlog
  * cannot drain a day's quota in a single run.
- *
- * ROW SCAN CAPS
- * 2000 rows of each kind per anomaly, purely to give the sampler a window to
- * spread across. The caps are EQUAL for a reason learned the hard way: healthy
- * rows were once capped ten times lower, which covered the first twenty-five
- * seconds of a busy window and silently discarded every announcement made after
- * it — including the line saying the incident had ended.
  */
 
-import { and, asc, desc, eq, gte, inArray, isNull, lt, notInArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, notInArray, sql } from "drizzle-orm";
 import {
   classificationSchema,
+  projectScope,
   type Classification,
   type LlmCallStats,
-  type LogLevel,
+  type ProjectScope,
 } from "@obs/shared";
 import { db } from "../db/client";
-import { anomalies, logs, metricsRollup } from "../db/schema";
-import { mean } from "../detection/stats";
+import { anomalies } from "../db/schema";
 import { recordLlmCall } from "../llm/calls";
 import { createProvider } from "../llm";
 import { generateStructured } from "../llm/structured";
 import type { LlmProvider } from "../llm/types";
+import { renderClassificationContext } from "./context";
 import {
-  renderClassificationContext,
-  type ClassificationInput,
-  type ContextLogLine,
-  type ContextSignature,
-} from "./context";
+  buildClassificationInput as buildEvidence,
+  evidenceColumns,
+  renderContextForAnomaly as renderEvidence,
+  type EvidenceAnomaly,
+  type RenderedContext,
+} from "./evidence";
 import { scanForInjection, summariseFindings } from "./injection";
 import { CLASSIFIER_SYSTEM_PROMPT } from "./prompt";
-
-/** Sentinel endpoint for service-wide rollup rows. */
-const SERVICE_LEVEL = "";
-
-/**
- * Upper bound on rows pulled per anomaly. The prompt only ever shows ~20 of
- * these; the rest exist so the sampler has a window to spread across.
- *
- * The caps are equal for a reason learned the hard way. Healthy rows were
- * originally capped an order of magnitude lower, on the assumption that
- * routine traffic is interchangeable and a handful is as good as a thousand.
- * It is not: service narration — deploy banners, "rollout complete", batch job
- * start and finish lines — is info-level, and those are the lines that explain
- * a window. A 200-row cap on a service handling 240 requests a minute covered
- * the first twenty-five seconds and silently discarded every announcement made
- * after that, including the one saying the incident had ended.
- *
- * Above the cap the scan still takes the earliest rows, biasing the sample
- * toward the start of the window. Accepted: the aggregate counts and signature
- * table carry the shape, and the raw lines are illustrative.
- */
-const MAX_ERROR_ROWS_SCANNED = 2000;
-const MAX_HEALTHY_ROWS_SCANNED = 2000;
 
 export type ClassificationStatus = "classified" | "failed";
 
@@ -138,15 +105,14 @@ export interface ClassifyOptions {
    * keeps failing, so it cannot hold up every row queued behind it.
    */
   excludeIds?: readonly string[] | undefined;
+  /**
+   * Only this project's anomalies. Omitted, the queue spans every project
+   * (self-host has one; the hosted worker passes its project each turn).
+   */
+  projectId?: number | undefined;
 }
 
-interface PendingAnomaly {
-  id: string;
-  service: string;
-  windowStart: Date;
-  windowEnd: Date;
-  triggers: ClassificationInput["triggers"];
-}
+export type { RenderedContext };
 
 /**
  * At least one trigger that is not `service_silent`.
@@ -164,17 +130,15 @@ const hasReadableTrigger = sql`exists (
   where json_extract(json_each.value, '$.kind') != 'service_silent'
 )`;
 
-async function loadPending(options: ClassifyOptions): Promise<PendingAnomaly[]> {
-  const columns = {
-    id: anomalies.id,
-    service: anomalies.service,
-    windowStart: anomalies.windowStart,
-    windowEnd: anomalies.windowEnd,
-    triggers: anomalies.triggers,
-  };
+async function loadPending(options: ClassifyOptions): Promise<EvidenceAnomaly[]> {
+  const inProject =
+    options.projectId === undefined ? undefined : eq(anomalies.projectId, options.projectId);
 
   if (options.anomalyId) {
-    return db.select(columns).from(anomalies).where(eq(anomalies.id, options.anomalyId));
+    return db
+      .select(evidenceColumns)
+      .from(anomalies)
+      .where(and(eq(anomalies.id, options.anomalyId), inProject));
   }
 
   /**
@@ -184,245 +148,18 @@ async function loadPending(options: ClassifyOptions): Promise<PendingAnomaly[]> 
    * classified twice, however its status later moves.
    */
   return db
-    .select(columns)
+    .select(evidenceColumns)
     .from(anomalies)
-    .where(and(isNull(anomalies.severity), hasReadableTrigger, options.excludeIds?.length ? notInArray(anomalies.id, [...options.excludeIds]) : undefined))
+    .where(
+      and(
+        isNull(anomalies.severity),
+        hasReadableTrigger,
+        inProject,
+        options.excludeIds?.length ? notInArray(anomalies.id, [...options.excludeIds]) : undefined,
+      ),
+    )
     .orderBy(asc(anomalies.detectedAt))
     .limit(options.limit ?? 10);
-}
-
-/**
- * Window metrics for the prompt.
- *
- * Counts come from the log table, not the rollups, which is the one place this
- * stage deliberately departs from "detection reads aggregates". The rollup
- * worker resumes from its last written bucket, so logs arriving for a minute
- * that has already been aggregated — a backfill, a late-delivering collector,
- * an injected demo scenario — leave that bucket stale. Tier 1 tolerates that:
- * it is comparing shapes, and an understated count still clears a 3σ bar.
- *
- * A prompt cannot tolerate it. Telling a model "67 errors" directly above a
- * signature table listing 351 occurrences of one error hands it contradictory
- * evidence and invites it to reconcile the two by guessing. Counts are two
- * indexed queries; correctness here is worth them.
- *
- * Latency percentiles still come from the rollups — per-minute percentiles are
- * the only place they exist, and averaging them matches how Tier 1 read them.
- */
-async function loadMetrics(
-  service: string,
-  windowStart: Date,
-  windowEnd: Date,
-): Promise<ClassificationInput["metrics"]> {
-  const inWindow = and(
-    eq(logs.service, service),
-    gte(logs.timestamp, windowStart),
-    lt(logs.timestamp, windowEnd),
-  );
-
-  const [buckets, [counts]] = await Promise.all([
-    db
-      .select({
-        p50Ms: metricsRollup.p50Ms,
-        p95Ms: metricsRollup.p95Ms,
-        p99Ms: metricsRollup.p99Ms,
-      })
-      .from(metricsRollup)
-      .where(
-        and(
-          eq(metricsRollup.service, service),
-          eq(metricsRollup.endpoint, SERVICE_LEVEL),
-          gte(metricsRollup.bucketStart, windowStart),
-          lt(metricsRollup.bucketStart, windowEnd),
-        ),
-      ),
-    db
-      .select({
-        // Every log entry in this system represents one handled request —
-        // the same definition the rollup worker accumulates on.
-        requestCount: sql<number>`count(*)`,
-        errorCount: sql<number>`sum(case when ${logs.level} in ('error', 'fatal') then 1 else 0 end)`,
-      })
-      .from(logs)
-      .where(inWindow),
-  ]);
-
-  return {
-    requestCount: counts?.requestCount ?? 0,
-    errorCount: counts?.errorCount ?? 0,
-    p50Ms: Math.round(mean(buckets.map((b) => b.p50Ms))),
-    p95Ms: Math.round(mean(buckets.map((b) => b.p95Ms))),
-    p99Ms: Math.round(mean(buckets.map((b) => b.p99Ms))),
-  };
-}
-
-/**
- * The window minute by minute.
- *
- * Same service-wide rollup rows `loadMetrics` reads, kept in sequence instead
- * of collapsed into totals. Whether an incident is growing, steady or already
- * over is the single most decision-relevant thing about it, and averaging the
- * window destroys exactly that.
- */
-async function loadTimeline(
-  service: string,
-  windowStart: Date,
-  windowEnd: Date,
-): Promise<ClassificationInput["timeline"]> {
-  return db
-    .select({
-      bucketStart: metricsRollup.bucketStart,
-      requestCount: metricsRollup.requestCount,
-      errorCount: metricsRollup.errorCount,
-      p95Ms: metricsRollup.p95Ms,
-    })
-    .from(metricsRollup)
-    .where(
-      and(
-        eq(metricsRollup.service, service),
-        eq(metricsRollup.endpoint, SERVICE_LEVEL),
-        gte(metricsRollup.bucketStart, windowStart),
-        lt(metricsRollup.bucketStart, windowEnd),
-      ),
-    )
-    .orderBy(asc(metricsRollup.bucketStart));
-}
-
-/**
- * Per-endpoint latency, read from the rollup rows the worker already writes.
- *
- * This is what separates "the service is slow" from "one background path is
- * slow and users are fine" — two windows with an identical service-wide p95
- * and completely different verdicts.
- */
-async function loadEndpointMetrics(
-  service: string,
-  windowStart: Date,
-  windowEnd: Date,
-): Promise<ClassificationInput["endpoints"]> {
-  const rows = await db
-    .select({
-      endpoint: metricsRollup.endpoint,
-      requestCount: sql<number>`sum(${metricsRollup.requestCount})`,
-      errorCount: sql<number>`sum(${metricsRollup.errorCount})`,
-      // Mean of per-minute p95s, matching how the service-wide figure is read.
-      p95Ms: sql<number>`avg(${metricsRollup.p95Ms})`,
-    })
-    .from(metricsRollup)
-    .where(
-      and(
-        eq(metricsRollup.service, service),
-        // Exclude the service-wide sentinel row; it is reported separately.
-        sql`${metricsRollup.endpoint} <> ${SERVICE_LEVEL}`,
-        gte(metricsRollup.bucketStart, windowStart),
-        lt(metricsRollup.bucketStart, windowEnd),
-      ),
-    )
-    .groupBy(metricsRollup.endpoint);
-
-  return rows.map((row) => ({
-    endpoint: row.endpoint,
-    requestCount: row.requestCount,
-    errorCount: row.errorCount,
-    p95Ms: Math.round(row.p95Ms),
-  }));
-}
-
-async function loadSignatures(
-  service: string,
-  windowStart: Date,
-  windowEnd: Date,
-): Promise<ContextSignature[]> {
-  const rows = await db
-    .select({
-      signature: logs.errorSignature,
-      occurrences: sql<number>`count(*)`,
-      // An arbitrary but stable representative of the group.
-      sampleMessage: sql<string>`min(${logs.message})`,
-    })
-    .from(logs)
-    .where(
-      and(
-        eq(logs.service, service),
-        gte(logs.timestamp, windowStart),
-        lt(logs.timestamp, windowEnd),
-        sql`${logs.errorSignature} is not null`,
-      ),
-    )
-    .groupBy(logs.errorSignature);
-
-  return rows
-    .filter((row): row is typeof row & { signature: string } => row.signature !== null)
-    .map((row) => ({
-      signature: row.signature,
-      occurrences: row.occurrences,
-      sampleMessage: row.sampleMessage,
-    }));
-}
-
-async function loadLogLines(
-  service: string,
-  windowStart: Date,
-  windowEnd: Date,
-  levels: readonly LogLevel[],
-  limit: number,
-): Promise<ContextLogLine[]> {
-  const rows = await db
-    .select({
-      timestamp: logs.timestamp,
-      level: logs.level,
-      message: logs.message,
-      metadata: logs.metadata,
-    })
-    .from(logs)
-    .where(
-      and(
-        eq(logs.service, service),
-        inArray(logs.level, [...levels]),
-        gte(logs.timestamp, windowStart),
-        lt(logs.timestamp, windowEnd),
-      ),
-    )
-    .orderBy(asc(logs.timestamp))
-    .limit(limit);
-
-  return rows.map((row) => ({
-    timestamp: row.timestamp,
-    level: row.level,
-    message: row.message,
-    endpoint: row.metadata.endpoint,
-    statusCode: row.metadata.statusCode,
-  }));
-}
-
-/** Assemble everything the classifier sees for one anomaly. */
-export async function buildClassificationInput(
-  anomaly: PendingAnomaly,
-): Promise<ClassificationInput> {
-  const { service, windowStart, windowEnd } = anomaly;
-
-  const [metrics, timeline, endpoints, signatures, errorLines, healthyLines] = await Promise.all([
-    loadMetrics(service, windowStart, windowEnd),
-    loadTimeline(service, windowStart, windowEnd),
-    loadEndpointMetrics(service, windowStart, windowEnd),
-    loadSignatures(service, windowStart, windowEnd),
-    loadLogLines(service, windowStart, windowEnd, ["error", "fatal", "warn"], MAX_ERROR_ROWS_SCANNED),
-    loadLogLines(service, windowStart, windowEnd, ["info"], MAX_HEALTHY_ROWS_SCANNED),
-  ]);
-
-  return {
-    service,
-    windowStart,
-    windowEnd,
-    triggers: anomaly.triggers,
-    metrics,
-    timeline,
-    endpoints,
-    signatures,
-    logLines: [...errorLines, ...healthyLines],
-    // One log entry per request, so the sample was drawn from exactly these.
-    totalLogLines: metrics.requestCount,
-  };
 }
 
 /**
@@ -434,7 +171,7 @@ export async function buildClassificationInput(
  * caused a deploy restart.
  */
 async function persistClassification(
-  anomalyId: string,
+  anomaly: EvidenceAnomaly,
   classification: Classification,
 ): Promise<void> {
   await db
@@ -446,7 +183,7 @@ async function persistClassification(
       affectedArea: classification.affectedArea,
       status: classification.isRealIncident ? "open" : "dismissed",
     })
-    .where(eq(anomalies.id, anomalyId));
+    .where(and(eq(anomalies.id, anomaly.id), eq(anomalies.projectId, anomaly.projectId)));
 }
 
 export async function classifyAnomalies(
@@ -457,7 +194,7 @@ export async function classifyAnomalies(
   const outcomes: ClassificationOutcome[] = [];
 
   for (const anomaly of pending) {
-    const input = await buildClassificationInput(anomaly);
+    const input = await buildEvidence(db, anomaly);
     const packet = renderClassificationContext(input);
 
     /**
@@ -469,7 +206,7 @@ export async function classifyAnomalies(
     await db
       .update(anomalies)
       .set({ injectionSuspected: findings.length > 0, injectionEvidence: summariseFindings(findings) })
-      .where(eq(anomalies.id, anomaly.id));
+      .where(and(eq(anomalies.id, anomaly.id), eq(anomalies.projectId, anomaly.projectId)));
 
     try {
       const { value, stats } = await generateStructured({
@@ -482,7 +219,7 @@ export async function classifyAnomalies(
         onCall: recordLlmCall,
       });
 
-      await persistClassification(anomaly.id, value);
+      await persistClassification(anomaly, value);
 
       outcomes.push({
         anomalyId: anomaly.id,
@@ -510,15 +247,19 @@ export async function classifyAnomalies(
 }
 
 /**
- * How many anomalies exist at all.
+ * How many anomalies exist at all — in one project, or (no scope) everywhere.
  *
  * Used only to tell two empty results apart. "Nothing to classify" has two
  * causes — every anomaly already has a verdict, or there are no anomalies —
  * and reporting the first when the second is true sends someone looking for a
  * bug in Tier 2 when what they actually need is `pnpm detect`.
  */
-export async function anomalyCount(): Promise<number> {
-  const [row] = await db.select({ n: sql<number>`count(*)` }).from(anomalies);
+export async function anomalyCount(scope?: ProjectScope): Promise<number> {
+  // instance-wide without a scope: the operator CLI's count, across every project.
+  const [row] = await db
+    .select({ n: sql<number>`count(*)` })
+    .from(anomalies)
+    .where(scope ? eq(anomalies.projectId, scope.projectId) : undefined);
   return row?.n ?? 0;
 }
 
@@ -534,7 +275,8 @@ export interface ClassificationFunnel {
  * windows Tier 1 raised, and how many of those the LLM was actually asked
  * about. Every anomaly not in `classified` is a model call that never happened.
  */
-export async function classificationFunnel(): Promise<ClassificationFunnel> {
+export async function classificationFunnel(scope?: ProjectScope): Promise<ClassificationFunnel> {
+  // instance-wide without a scope: `pnpm classify --stats` reports the whole install.
   const [row] = await db
     .select({
       anomalies: sql<number>`count(*)`,
@@ -542,7 +284,8 @@ export async function classificationFunnel(): Promise<ClassificationFunnel> {
       realIncidents: sql<number>`sum(case when ${anomalies.isRealIncident} = 1 then 1 else 0 end)`,
       dismissed: sql<number>`sum(case when ${anomalies.isRealIncident} = 0 then 1 else 0 end)`,
     })
-    .from(anomalies);
+    .from(anomalies)
+    .where(scope ? eq(anomalies.projectId, scope.projectId) : undefined);
 
   return {
     anomalies: row?.anomalies ?? 0,
@@ -552,47 +295,53 @@ export async function classificationFunnel(): Promise<ClassificationFunnel> {
   };
 }
 
-export interface RenderedContext {
-  anomalyId: string;
-  service: string;
-  context: string;
-}
-
 /**
  * Build the evidence packet for one anomaly, defaulting to the most recent.
  *
  * The default is what makes capturing a golden case a single command: inject a
  * scenario, detect, capture — with no id to copy between steps.
+ *
+ * With a scope, only that project's anomalies are found (null otherwise).
+ * Without one this is an operator lookup: the anomaly's own project then
+ * scopes its evidence. Code serving a user (the dashboard) must pass a scope,
+ * or better, call `evidence.ts`'s `renderContextForAnomaly` with its own handle.
  */
 export async function renderContextForAnomaly(
   anomalyId?: string,
+  scope?: ProjectScope,
 ): Promise<RenderedContext | null> {
-  const columns = {
-    id: anomalies.id,
-    service: anomalies.service,
-    windowStart: anomalies.windowStart,
-    windowEnd: anomalies.windowEnd,
-    triggers: anomalies.triggers,
-  };
+  // instance-wide without a scope: capture and `--preview` name an anomaly by id, or want the newest.
+  const [row] = await db
+    .select({ id: anomalies.id, projectId: anomalies.projectId })
+    .from(anomalies)
+    .where(
+      and(
+        anomalyId === undefined ? undefined : eq(anomalies.id, anomalyId),
+        scope ? eq(anomalies.projectId, scope.projectId) : undefined,
+      ),
+    )
+    .orderBy(desc(anomalies.detectedAt))
+    .limit(1);
 
-  const [anomaly] = anomalyId
-    ? await db.select(columns).from(anomalies).where(eq(anomalies.id, anomalyId))
-    : await db.select(columns).from(anomalies).orderBy(desc(anomalies.detectedAt)).limit(1);
-
-  if (!anomaly) return null;
-
-  const input = await buildClassificationInput(anomaly);
-  return {
-    anomalyId: anomaly.id,
-    service: anomaly.service,
-    context: renderClassificationContext(input),
-  };
+  if (!row) return null;
+  return renderEvidence(db, scope ?? projectScope(row.projectId), row.id);
 }
 
 /** Render the full prompt for an anomaly without calling anything. */
-export async function previewPrompt(anomalyId: string): Promise<string | null> {
-  const rendered = await renderContextForAnomaly(anomalyId);
+export async function previewPrompt(
+  anomalyId: string,
+  scope?: ProjectScope,
+): Promise<string | null> {
+  const rendered = await renderContextForAnomaly(anomalyId, scope);
   if (!rendered) return null;
 
   return `${CLASSIFIER_SYSTEM_PROMPT}\n\n---\n\n${rendered.context}`;
+}
+
+/**
+ * The evidence for one anomaly, on this process's database handle. Kept for
+ * callers of the old one-argument form; `evidence.ts` has the handle-taking one.
+ */
+export function buildClassificationInput(anomaly: EvidenceAnomaly) {
+  return buildEvidence(db, anomaly);
 }

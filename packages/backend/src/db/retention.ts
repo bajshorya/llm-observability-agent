@@ -31,8 +31,12 @@
  * shows the conclusions without the raw lines behind them.
  *
  * HOW IT DELETES
- * In batches of `batchSize` rows, per service, along the (service, timestamp)
- * index, each batch its own short transaction. One `DELETE` of a month of logs
+ * In batches of `batchSize` rows, per (project, service), along the
+ * (project_id, service, timestamp) index, each batch its own short
+ * transaction. Keyed by project too because a service name is only unique
+ * within a project: two tenants' `orders-api` are two series, pruned
+ * separately. The policy itself is one for the whole instance; per-project
+ * retention would be a plan-level setting, not built. One `DELETE` of a month of logs
  * would hold SQLite's single write lock for as long as it took, and ingest
  * would wait behind it. Space freed is reused by SQLite for new rows; the file
  * does not shrink without a VACUUM, which is deliberately not run
@@ -60,12 +64,29 @@ export interface PruneOptions {
   /** Count what would go, delete nothing. */
   dryRun?: boolean;
   batchSize?: number;
+  /** Prune only this project. Omitted: every project. */
+  projectId?: number;
 }
 
-async function services(): Promise<string[]> {
-  const rows = await db.selectDistinct({ service: logs.service }).from(logs);
-  const rollupRows = await db.selectDistinct({ service: metricsRollup.service }).from(metricsRollup);
-  return [...new Set([...rows, ...rollupRows].map((row) => row.service))];
+interface ProjectService {
+  projectId: number;
+  service: string;
+}
+
+/** Distinct (project, service) pairs across both tables. */
+async function projectServices(projectId: number | undefined): Promise<ProjectService[]> {
+  // instance-wide unless `projectId` is given: retention is an operator pass over every project.
+  const logRows = await db
+    .selectDistinct({ projectId: logs.projectId, service: logs.service })
+    .from(logs)
+    .where(projectId === undefined ? undefined : eq(logs.projectId, projectId));
+  const rollupRows = await db
+    .selectDistinct({ projectId: metricsRollup.projectId, service: metricsRollup.service })
+    .from(metricsRollup)
+    .where(projectId === undefined ? undefined : eq(metricsRollup.projectId, projectId));
+  const unique = new Map<string, ProjectService>();
+  for (const row of [...logRows, ...rollupRows]) unique.set(JSON.stringify([row.projectId, row.service]), row);
+  return [...unique.values()];
 }
 
 export async function pruneOldData(options: PruneOptions): Promise<PruneResult> {
@@ -76,9 +97,9 @@ export async function pruneOldData(options: PruneOptions): Promise<PruneResult> 
 
   if (cutoffs.logsBefore === null && cutoffs.rollupsBefore === null) return result;
 
-  for (const service of await services()) {
+  for (const { projectId, service } of await projectServices(options.projectId)) {
     if (cutoffs.logsBefore) {
-      const where = and(eq(logs.service, service), lt(logs.timestamp, cutoffs.logsBefore));
+      const where = and(eq(logs.projectId, projectId), eq(logs.service, service), lt(logs.timestamp, cutoffs.logsBefore));
       if (result.dryRun) {
         const [row] = await db.select({ n: sql<number>`count(*)` }).from(logs).where(where);
         result.logsDeleted += row?.n ?? 0;
@@ -94,7 +115,11 @@ export async function pruneOldData(options: PruneOptions): Promise<PruneResult> 
     }
 
     if (cutoffs.rollupsBefore) {
-      const where = and(eq(metricsRollup.service, service), lt(metricsRollup.bucketStart, cutoffs.rollupsBefore));
+      const where = and(
+        eq(metricsRollup.projectId, projectId),
+        eq(metricsRollup.service, service),
+        lt(metricsRollup.bucketStart, cutoffs.rollupsBefore),
+      );
       if (result.dryRun) {
         const [row] = await db.select({ n: sql<number>`count(*)` }).from(metricsRollup).where(where);
         result.rollupsDeleted += row?.n ?? 0;

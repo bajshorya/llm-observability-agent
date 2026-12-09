@@ -79,6 +79,7 @@ async function main(): Promise<void> {
   const channels = configuredTargets().map((target) => target.channel).join(", ");
   console.log(`Channels: ${channels}${values["dry-run"] ? " (dry run)" : ""}`);
 
+  // instance-wide: one alert pass over every project.
   const outcomes = await sendPendingAlerts({ dryRun: values["dry-run"] ?? false, maxAgeMinutes: maxAge });
 
   if (outcomes.length === 0) {

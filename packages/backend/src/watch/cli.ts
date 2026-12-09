@@ -40,6 +40,13 @@
  * it appears. An incident that merely keeps firing is not news. Quiet ticks
  * print a heartbeat every twenty, so a silent terminal still shows it is alive.
  *
+ * PROJECTS
+ * One loop serves every project in the database: detection, the paid stages,
+ * alerts and retention each cover all of them (self-host has only project 1).
+ * The paid stages run project by project, each with its own `--budget` and its
+ * own oldest-first queue, so one project's backlog cannot spend another's day.
+ * Backoff is keyed by anomaly id, which is unique across projects.
+ *
  * STOPPING
  * Ctrl-C and SIGTERM both finish the current tick and exit; a second signal
  * exits immediately.
@@ -48,13 +55,14 @@
 import "../close-pipe";
 import { parseArgs } from "node:util";
 import { and, eq, gte, sql } from "drizzle-orm";
+import { SELF_HOST_PROJECT_ID, projectScope } from "@obs/shared";
 import { sendPendingAlerts } from "../alerting/notify";
 import { classifyAnomalies } from "../classification/classify";
 import { correlateAnomalies } from "../correlation/correlate";
 import { db } from "../db/client";
 import { pruneOldData } from "../db/retention";
 import { env } from "../env";
-import { llmCalls } from "../db/schema";
+import { anomalies, llmCalls } from "../db/schema";
 import { runDetection, type ServiceDetectionResult } from "../detection/engine";
 import { runRollup } from "../detection/rollup";
 import { diagnoseAnomalies } from "../diagnosis/diagnose";
@@ -81,7 +89,7 @@ Options:
   --correlate        Run commit correlation on real incidents (spends quota)
   --diagnose         Run root cause on attributed incidents (spends quota)
   --llm              All three of the above
-  --budget <n>       Max model requests per UTC day across all stages (default 15)
+  --budget <n>       Max model requests per UTC day per project, across all stages (default 15)
   --no-alerts        Do not send alerts
   --once             Run one tick and exit
   -h, --help         Show this message
@@ -111,7 +119,7 @@ interface Options {
 
 const clock = (date: Date) => date.toISOString().slice(11, 19);
 
-async function budgetState(provider: LlmProvider, cap: number, now: Date): Promise<BudgetState> {
+async function budgetState(provider: LlmProvider, cap: number, now: Date, projectId: number): Promise<BudgetState> {
   if (isFreeProvider(provider.name)) return { cap: null, usedToday: 0 };
 
   const [row] = await db
@@ -119,6 +127,7 @@ async function budgetState(provider: LlmProvider, cap: number, now: Date): Promi
     .from(llmCalls)
     .where(
       and(
+        eq(llmCalls.projectId, projectId),
         eq(llmCalls.provider, provider.name),
         eq(llmCalls.model, provider.model),
         gte(llmCalls.createdAt, utcDayStart(now)),
@@ -150,27 +159,31 @@ const backoff: Record<StageName, Map<string, BackoffEntry>> = {
   diagnose: new Map(),
 };
 
-/** The UTC day each stage last announced a spent budget, so it is said once. */
-const budgetNoticeDay = new Map<StageName, string>();
+/** The UTC day each (stage, project) last announced a spent budget, so it is said once. */
+const budgetNoticeDay = new Map<string, string>();
 
 async function runStage(
   name: StageName,
   run: (excludeIds: string[]) => Promise<{ outcomes: StageOutcome[] }>,
   provider: LlmProvider,
   cap: number,
+  projectId: number,
   tickNumber: number,
   out: string[],
 ): Promise<void> {
   const entries = backoff[name];
 
   for (let i = 0; i < MAX_PER_STAGE_PER_TICK; i += 1) {
-    const budget = await budgetState(provider, cap, new Date());
+    const budget = await budgetState(provider, cap, new Date(), projectId);
     if (remainingRequests(budget) < 1) {
-      // Once per stage per UTC day: the moment it happens, not every tick after.
+      // Once per stage and project per UTC day: the moment it happens, not every tick after.
       const day = utcDayStart(new Date()).toISOString();
-      if (budgetNoticeDay.get(name) !== day) {
-        budgetNoticeDay.set(name, day);
-        out.push(`  ${name.padEnd(10)} paused — budget spent (${describeBudget(budget)}); resumes at 00:00 UTC`);
+      const noticeKey = `${name}:${projectId}`;
+      if (budgetNoticeDay.get(noticeKey) !== day) {
+        budgetNoticeDay.set(noticeKey, day);
+        // Self-host has one project, so its line reads exactly as it always has.
+        const whose = projectId === SELF_HOST_PROJECT_ID ? "" : `project ${projectId} `;
+        out.push(`  ${name.padEnd(10)} paused — ${whose}budget spent (${describeBudget(budget)}); resumes at 00:00 UTC`);
       }
       return;
     }
@@ -201,6 +214,13 @@ async function runStage(
   }
 }
 
+/** Projects with any anomaly: the only ones a paid stage can have work for. */
+async function projectsWithAnomalies(): Promise<number[]> {
+  // instance-wide: enumerates projects so each can then be run in its own scope.
+  const rows = await db.selectDistinct({ projectId: anomalies.projectId }).from(anomalies).orderBy(anomalies.projectId);
+  return rows.map((r) => r.projectId);
+}
+
 let quietTicks = 0;
 
 /** Retention runs on the first tick and then hourly; it is cheap when there is nothing to delete. */
@@ -211,6 +231,7 @@ async function tick(options: Options, provider: LlmProvider | null, tickNumber: 
   const now = new Date();
   const out: string[] = [];
 
+  // instance-wide: rollup and detection run per (project, service) over every project.
   await runRollup();
   const detection = await runDetection();
   for (const result of [...detection.silent, ...detection.services]) {
@@ -218,24 +239,31 @@ async function tick(options: Options, provider: LlmProvider | null, tickNumber: 
     if (line) out.push(line);
   }
 
+  const projectIds = provider ? await projectsWithAnomalies() : [];
   if (provider) {
-    for (const stage of options.stages) {
-      try {
-        if (stage === "classify") {
-          await runStage(stage, (excludeIds) => classifyAnomalies({ provider, limit: 1, excludeIds }), provider, options.budget, tickNumber, out);
-        } else if (stage === "correlate") {
-          await runStage(stage, (excludeIds) => correlateAnomalies({ provider, limit: 1, excludeIds }), provider, options.budget, tickNumber, out);
-        } else {
-          await runStage(stage, (excludeIds) => diagnoseAnomalies({ provider, limit: 1, excludeIds }), provider, options.budget, tickNumber, out);
+    // Per project: its own queue (limit 1, oldest first) and its own budget,
+    // re-read between every call.
+    for (const p of projectIds) {
+      const scope = projectScope(p);
+      for (const stage of options.stages) {
+        try {
+          if (stage === "classify") {
+            await runStage(stage, (excludeIds) => classifyAnomalies({ provider, limit: 1, excludeIds, projectId: p }), provider, options.budget, p, tickNumber, out);
+          } else if (stage === "correlate") {
+            await runStage(stage, (excludeIds) => correlateAnomalies({ provider, limit: 1, excludeIds, scope }), provider, options.budget, p, tickNumber, out);
+          } else {
+            await runStage(stage, (excludeIds) => diagnoseAnomalies({ provider, limit: 1, excludeIds, scope }), provider, options.budget, p, tickNumber, out);
+          }
+        } catch (error) {
+          out.push(`  ${stage.padEnd(10)} error — ${error instanceof Error ? error.message : error}`);
         }
-      } catch (error) {
-        out.push(`  ${stage.padEnd(10)} error — ${error instanceof Error ? error.message : error}`);
       }
     }
   }
 
   if (options.alerts) {
     try {
+      // instance-wide: one alert pass over every project.
       for (const outcome of await sendPendingAlerts({ now })) {
         const detail = outcome.error ? ` — ${outcome.error}` : "";
         out.push(
@@ -250,6 +278,7 @@ async function tick(options: Options, provider: LlmProvider | null, tickNumber: 
   if (now.getTime() - lastPrunedAt >= PRUNE_INTERVAL_MS) {
     lastPrunedAt = now.getTime();
     try {
+      // instance-wide: retention runs per (project, service) over every project.
       const pruned = await pruneOldData({
         now,
         policy: { logDays: env.LOG_RETENTION_DAYS, rollupDays: env.ROLLUP_RETENTION_DAYS },
@@ -276,7 +305,10 @@ async function tick(options: Options, provider: LlmProvider | null, tickNumber: 
 
   // The budget line only where there is a budget: the stub and Ollama are free.
   if (provider && !isFreeProvider(provider.name)) {
-    console.log(`  budget     ${describeBudget(await budgetState(provider, options.budget, new Date()))}`);
+    for (const p of projectIds) {
+      const label = projectIds.length > 1 ? `project ${p}: ` : "";
+      console.log(`  budget     ${label}${describeBudget(await budgetState(provider, options.budget, new Date(), p))}`);
+    }
   }
 }
 

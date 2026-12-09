@@ -15,6 +15,7 @@ import { formatAge } from "@/lib/format";
 import { ingestHealth } from "@/lib/first-run";
 import { NoDatabaseError } from "@/lib/db";
 import { getServiceOverview } from "@/lib/queries";
+import { pageScope } from "@/lib/scope";
 import { errorRateLabel, sortServices } from "@/lib/services";
 import { NoDatabase, NoLogs } from "../first-run";
 
@@ -24,7 +25,7 @@ export default async function ServicesPage() {
   const now = new Date();
   let services;
   try {
-    services = await getServiceOverview(now);
+    services = await getServiceOverview(pageScope(), now);
   } catch (error) {
     if (error instanceof NoDatabaseError) return <Shell active="services"><NoDatabase /></Shell>;
     throw error;

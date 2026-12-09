@@ -74,6 +74,7 @@ function probeDatabase(): Facts["database"] {
   try {
     const db = new Database(path, { readonly: true, fileMustExist: true });
     try {
+      // instance-wide: checkup diagnoses the install, so these count every project's rows.
       const count = (sql: string) => (db.prepare(sql).get() as { n: number }).n;
       return {
         path,

@@ -49,12 +49,21 @@
  * says so explicitly. That is deliberate: a run that skipped the call whenever
  * the list was empty would never produce the "searched, found nothing" answer,
  * and `null` would come to mean two different things in the same column.
+ *
+ * PROJECTS
+ * Every anomaly belongs to one project, and service names are unique only
+ * within a project. Each read about an incident therefore filters by the
+ * anomaly's own `project_id`, the correlation row is written to that project,
+ * and `options.scope` narrows a run to one project (default: all of them, which
+ * self-hosted is just project 1). The project never enters the packet: golden
+ * cases embed it byte for byte.
  */
 
 import { and, asc, desc, eq, notInArray, sql } from "drizzle-orm";
 import {
   correlationSchema,
   type CandidateCommit,
+  type ProjectScope,
   type Correlation,
   type LlmCallStats,
   type Severity,
@@ -127,10 +136,13 @@ export interface CorrelateOptions {
   repoPath?: string | undefined;
   /** Capture only — see `VerdictOverride`. */
   verdict?: VerdictOverride | undefined;
+  /** Only this project's incidents. Omitted, every project's (the operator's view). */
+  scope?: ProjectScope | undefined;
 }
 
 interface PendingIncident {
   id: string;
+  projectId: number;
   service: string;
   windowStart: Date;
   windowEnd: Date;
@@ -142,6 +154,7 @@ interface PendingIncident {
 
 const INCIDENT_COLUMNS = {
   id: anomalies.id,
+  projectId: anomalies.projectId,
   service: anomalies.service,
   windowStart: anomalies.windowStart,
   windowEnd: anomalies.windowEnd,
@@ -160,10 +173,17 @@ const INCIDENT_COLUMNS = {
  */
 async function loadPending(options: CorrelateOptions): Promise<PendingIncident[]> {
   if (options.anomalyId) {
-    return db.select(INCIDENT_COLUMNS).from(anomalies).where(eq(anomalies.id, options.anomalyId));
+    return db
+      .select(INCIDENT_COLUMNS)
+      .from(anomalies)
+      .where(and(eq(anomalies.id, options.anomalyId), inScope(options.scope)));
   }
 
-  const alreadyCorrelated = db.select({ id: correlations.anomalyId }).from(correlations);
+  // Correlated subquery: a correlation counts only in its anomaly's own project.
+  const alreadyCorrelated = db
+    .select({ id: correlations.anomalyId })
+    .from(correlations)
+    .where(eq(correlations.projectId, anomalies.projectId));
 
   return db
     .select(INCIDENT_COLUMNS)
@@ -171,12 +191,18 @@ async function loadPending(options: CorrelateOptions): Promise<PendingIncident[]
     .where(
       and(
         eq(anomalies.isRealIncident, true),
+        inScope(options.scope),
         notInArray(anomalies.id, alreadyCorrelated),
         options.excludeIds?.length ? notInArray(anomalies.id, [...options.excludeIds]) : undefined,
       ),
     )
     .orderBy(asc(anomalies.detectedAt))
     .limit(options.limit ?? 10);
+}
+
+/** The anomaly filter for a scope; no scope means every project. */
+function inScope(scope: ProjectScope | undefined) {
+  return scope ? eq(anomalies.projectId, scope.projectId) : undefined;
 }
 
 /**
@@ -229,11 +255,13 @@ export async function buildCorrelationInput(
  * "no commit explains this"; the status records that the correlator looked.
  */
 async function persistCorrelation(
-  anomalyId: string,
+  incident: Pick<PendingIncident, "id" | "projectId">,
   correlation: Correlation,
   grounded: GroundedCorrelation,
 ): Promise<void> {
+  const anomalyId = incident.id;
   await db.insert(correlations).values({
+    projectId: incident.projectId,
     anomalyId,
     suspectedCommitSha: grounded.sha,
     confidence: correlation.confidence,
@@ -241,7 +269,10 @@ async function persistCorrelation(
     implicatedFiles: grounded.implicatedFiles,
   });
 
-  await db.update(anomalies).set({ status: "correlated" }).where(eq(anomalies.id, anomalyId));
+  await db
+    .update(anomalies)
+    .set({ status: "correlated" })
+    .where(and(eq(anomalies.id, anomalyId), eq(anomalies.projectId, incident.projectId)));
 }
 
 export async function correlateAnomalies(
@@ -286,7 +317,7 @@ export async function correlateAnomalies(
         continue;
       }
 
-      await persistCorrelation(incident.id, value, result.grounded);
+      await persistCorrelation(incident, value, result.grounded);
 
       outcomes.push({
         anomalyId: incident.id,
@@ -324,11 +355,12 @@ export async function correlateAnomalies(
  * work they are missing belongs to Tier 2 — or when Tier 2 correctly dismissed
  * everything, which is not a problem at all.
  */
-export async function realIncidentCount(): Promise<number> {
+export async function realIncidentCount(scope?: ProjectScope): Promise<number> {
+  // instance-wide unless scoped: the operator's CLI counts every project.
   const [row] = await db
     .select({ n: sql<number>`count(*)` })
     .from(anomalies)
-    .where(eq(anomalies.isRealIncident, true));
+    .where(and(eq(anomalies.isRealIncident, true), inScope(scope)));
   return row?.n ?? 0;
 }
 
@@ -349,12 +381,14 @@ export interface CorrelationFunnel {
  * every time and one that never does would otherwise look identical here, and
  * they are opposite failures.
  */
-export async function correlationFunnel(): Promise<CorrelationFunnel> {
+export async function correlationFunnel(scope?: ProjectScope): Promise<CorrelationFunnel> {
+  // instance-wide unless scoped: the operator's CLI reports every project.
   const [incidents] = await db
     .select({
       realIncidents: sql<number>`sum(case when ${anomalies.isRealIncident} = 1 then 1 else 0 end)`,
     })
-    .from(anomalies);
+    .from(anomalies)
+    .where(inScope(scope));
 
   const [rows] = await db
     .select({
@@ -362,7 +396,8 @@ export async function correlationFunnel(): Promise<CorrelationFunnel> {
       attributed: sql<number>`sum(case when ${correlations.suspectedCommitSha} is not null then 1 else 0 end)`,
       declined: sql<number>`sum(case when ${correlations.suspectedCommitSha} is null then 1 else 0 end)`,
     })
-    .from(correlations);
+    .from(correlations)
+    .where(scope ? eq(correlations.projectId, scope.projectId) : undefined);
 
   return {
     realIncidents: incidents?.realIncidents ?? 0,
@@ -391,11 +426,15 @@ export interface RenderedCorrelationContext {
  *
  * The default exists for the same reason Tier 2's does: it makes inspecting the
  * prompt a single command with no id to copy between steps.
+ *
+ * `scope` (or `options.scope`) limits the lookup to one project: an anomaly
+ * outside it is treated as not found, never as forbidden.
  */
 export async function renderContextForIncident(
   anomalyId?: string,
   options: CorrelateOptions = {},
   render: RenderCorrelationOptions = {},
+  scope: ProjectScope | undefined = options.scope,
 ): Promise<RenderedCorrelationContext | null> {
   /**
    * With a pinned verdict the classification is being SUPPLIED, so requiring
@@ -404,11 +443,14 @@ export async function renderContextForIncident(
    * which is what the pipeline does.
    */
   const [incident] = anomalyId
-    ? await db.select(INCIDENT_COLUMNS).from(anomalies).where(eq(anomalies.id, anomalyId))
+    ? await db
+        .select(INCIDENT_COLUMNS)
+        .from(anomalies)
+        .where(and(eq(anomalies.id, anomalyId), inScope(scope)))
     : await db
         .select(INCIDENT_COLUMNS)
         .from(anomalies)
-        .where(options.verdict ? undefined : eq(anomalies.isRealIncident, true))
+        .where(and(options.verdict ? undefined : eq(anomalies.isRealIncident, true), inScope(scope)))
         .orderBy(desc(anomalies.detectedAt))
         .limit(1);
 

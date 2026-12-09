@@ -75,6 +75,7 @@ const app = Fastify({
 
 app.get("/health", async (_request, reply) => {
   try {
+    // instance-wide: a liveness probe answers for the process, not a project, and returns only a timestamp.
     const [row] = await db
       .select({ timestamp: logs.timestamp })
       .from(logs)
