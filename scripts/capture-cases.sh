@@ -21,6 +21,7 @@ ONLY=" $* "
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK="$REPO/.tmp/capture"
+export DEPLOY_MODE=self-host   # one project; a cloud setting in .env must never reach this run
 PORT=4100
 BASELINE_MINUTES=120
 INJECT_MINUTES=5

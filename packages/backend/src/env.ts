@@ -88,6 +88,14 @@ const envSchema = z.object({
   NODE_ENV: z
     .enum(["development", "test", "production"])
     .default("development"),
+  /**
+   * `self-host` (the default): one install, one owner, and every row belongs
+   * to project 1. `cloud` is the hosted multi-user mode, where accounts and a
+   * per-project ingest key decide the project; it is refused below until those
+   * exist. Scripts that start a backend pin `self-host` on the command line,
+   * so a cloud setting in a developer's .env never reaches a golden capture.
+   */
+  DEPLOY_MODE: z.enum(["self-host", "cloud"]).default("self-host"),
   PORT: envNumber(z.coerce.number().int().min(1).max(65535).default(4000)),
   /**
    * Interface the ingest server listens on. Loopback by default: with no
@@ -222,6 +230,13 @@ const parsed = envSchema.safeParse(process.env);
 if (!parsed.success) {
   console.error("Invalid environment configuration:");
   console.error(parsed.error.issues.map((i) => `  ${i.path.join(".")}: ${i.message}`).join("\n"));
+  process.exit(1);
+}
+
+if (parsed.data.DEPLOY_MODE === "cloud") {
+  // Hosting several users needs sign-in and per-project keys first; running
+  // "cloud" without them would put every tenant's logs in one project.
+  console.error("DEPLOY_MODE=cloud is not available yet. Unset it to run self-hosted.");
   process.exit(1);
 }
 

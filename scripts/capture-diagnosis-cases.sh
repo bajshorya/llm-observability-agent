@@ -23,6 +23,7 @@ set -u
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK="$REPO/.tmp/capture-diagnosis"
+export DEPLOY_MODE=self-host   # one project; a cloud setting in .env must never reach this run
 PORT=4950
 END_AT="2026-08-16T19:02:00Z"
 

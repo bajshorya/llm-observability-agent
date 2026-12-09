@@ -32,6 +32,7 @@ set -u
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK="$REPO/.tmp/demo"
 DB="$WORK/demo.db"
+export DEPLOY_MODE=self-host   # one project; a cloud setting in .env must never reach this run
 PORT=4900
 PROVIDER="${1:-stub}"
 SCENARIO="${2:-new-error}"

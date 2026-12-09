@@ -19,7 +19,8 @@
     "db:studio": "drizzle-kit studio",
     "retention": "tsx src/db/prune-cli.ts",
     "checkup": "tsx src/checkup/cli.ts",
-    "onboard": "tsx src/onboard/cli.ts"
+    "onboard": "tsx src/onboard/cli.ts",
+    "bench:tenancy": "tsx src/bench/tenancy.ts"
   },
   "dependencies": {
     "@obs/shared": "workspace:^",

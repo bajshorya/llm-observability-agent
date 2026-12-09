@@ -43,6 +43,7 @@ set -u
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK="$REPO/.tmp/capture-correlation"
+export DEPLOY_MODE=self-host   # one project; a cloud setting in .env must never reach this run
 PORT=4300
 BASELINE_MINUTES=120
 INJECT_MINUTES=5
